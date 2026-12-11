@@ -148,10 +148,10 @@ class KnowledgeBuilderTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertGreater(len(documents), 6)
         self.assertEqual(
-            ["module-summary", "repository-summary", "wiki-plan"],
-            client.summary_phases[:3],
+            ["module-summary", "repository-summary", "wiki-plan", "wiki-plan"],
+            client.summary_phases[:4],
         )
-        self.assertTrue(all(phase == "wiki-page" for phase in client.summary_phases[3:]))
+        self.assertTrue(all(phase == "wiki-page" for phase in client.summary_phases[4:]))
         self.assertEqual((len(documents) + 1) // 2, len(client.embedding_batches))
         self.assertTrue(all(len(document.embedding) == 3 for document in documents))
         relation = next(item for item in documents if item.kind == "relation")
@@ -178,7 +178,7 @@ class KnowledgeBuilderTests(unittest.IsolatedAsyncioTestCase):
             "demo", "main", "b" * 40, profile_fixture()
         )
 
-        self.assertEqual(["wiki-plan"], second_client.summary_phases)
+        self.assertEqual(["wiki-plan", "wiki-plan"], second_client.summary_phases)
         self.assertEqual([], second_client.embedding_batches)
         self.assertEqual(2, second_builder.stats["reused_summaries"])
         self.assertEqual(len(second), second_builder.stats["reused_embeddings"])
@@ -387,12 +387,41 @@ class KnowledgeBuilderTests(unittest.IsolatedAsyncioTestCase):
             "demo", "main", "a" * 40, profile_fixture(), embed=False,
         )
         self.assertEqual("InvalidPlan", first_builder.stats["wiki_plan_fallback_reason"])
+        self.assertEqual("invalid-json", first_builder.stats["wiki_plan_invalid_reason"])
+        self.assertTrue(first_builder.stats["wiki_plan_repair_attempted"])
+        self.assertFalse(first_builder.stats["wiki_plan_repair_succeeded"])
 
         second_client = FakeModelClient()
         await KnowledgeBuilder(
             second_client, cache={item.stable_key: item for item in first},
         ).build("demo", "main", "b" * 40, profile_fixture(), embed=False)
         self.assertIn("wiki-plan", second_client.summary_phases)
+
+    async def test_invalid_plan_gets_one_validated_repair_before_fallback(self) -> None:
+        class RepairingClient(FakeModelClient):
+            async def summarize(self, facts: str, phase: str = "summary",
+                                max_tokens: int | None = None) -> str:
+                result = await super().summarize(facts, phase, max_tokens)
+                if phase == "wiki-plan" and self.summary_phases.count("wiki-plan") == 2:
+                    return ('{"sections":[{"id":"overview","title":"项目概述",'
+                            '"pages":[{"id":"project-map","title":"项目全景",'
+                            '"objective":"说明仓库边界",'
+                            '"document_kinds":["repository-summary"]}]}]}')
+                return result
+
+        client = RepairingClient()
+        builder = KnowledgeBuilder(client)
+        documents = await builder.build(
+            "demo", "main", "a" * 40, profile_fixture(), embed=False,
+        )
+        self.assertEqual(2, client.summary_phases.count("wiki-plan"))
+        self.assertTrue(builder.stats["wiki_plan_repair_attempted"])
+        self.assertTrue(builder.stats["wiki_plan_repair_succeeded"])
+        self.assertEqual("invalid-json", builder.stats["wiki_plan_invalid_reason"])
+        self.assertIsNone(builder.stats["wiki_plan_fallback_reason"])
+        self.assertIn("project-map", next(
+            item.content for item in documents if item.kind == "wiki-plan"
+        ))
 
     async def test_failed_wiki_page_keeps_other_pages_and_retries_next_scan(self) -> None:
         class FailingPageClient(FakeModelClient):

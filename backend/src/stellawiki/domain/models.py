@@ -10,6 +10,7 @@ class Language(StrEnum):
     PYTHON = "python"
     TYPESCRIPT = "typescript"
     JAVASCRIPT = "javascript"
+    VUE = "vue"
     OTHER = "other"
 
 
@@ -107,6 +108,14 @@ class SqlStatement:
     evidence: Evidence
 
 
+@dataclass(frozen=True)
+class PageRoute:
+    path: str
+    component: str
+    framework: str
+    evidence: Evidence
+
+
 @dataclass
 class JavaAnalysis:
     components: list[JavaComponent] = field(default_factory=list)
@@ -117,6 +126,7 @@ class JavaAnalysis:
     rpc_endpoints: list[RpcEndpoint] = field(default_factory=list)
     relations: list[CodeRelation] = field(default_factory=list)
     sql_statements: list[SqlStatement] = field(default_factory=list)
+    page_routes: list[PageRoute] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
 
 
@@ -131,6 +141,8 @@ class ProjectProfile:
     evidence: list[Evidence] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     java_analysis: JavaAnalysis | None = None
+    code_analysis: JavaAnalysis | None = None
+    analysis_coverage: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

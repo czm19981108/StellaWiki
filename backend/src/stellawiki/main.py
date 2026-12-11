@@ -134,12 +134,13 @@ async def repository(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=12, ge=1, le=100),
     document_id: int | None = Query(default=None, ge=1),
+    stable_key: str | None = Query(default=None, min_length=1, max_length=200),
 ) -> dict:
     database = await connect_postgres()
     try:
         result = await repository_detail(
             database, repository_id, kind, page_size, (page - 1) * page_size,
-            document_id,
+            document_id, stable_key,
         )
         if result is None:
             raise HTTPException(status_code=404, detail="repository not found")

@@ -145,6 +145,7 @@ async def repository_count(connection, query: str | None = None) -> int:
 async def repository_detail(
     connection, repository_id: int, kind: str | None, page_size: int, offset: int,
     requested_id: int | None = None,
+    requested_stable_key: str | None = None,
 ) -> dict | None:
     row = await connection.fetchrow("""
         SELECT r.id, r.name, r.ssh_url, r.default_branch, r.last_commit, r.updated_at,
@@ -215,11 +216,14 @@ async def repository_detail(
                               "line_end": fact["line_end"]}], "references": [],
             } for fact in fact_rows]
         else:
-            if requested_id is not None and kind is not None:
+            if (requested_id is not None or requested_stable_key is not None) and kind is not None:
                 target = await connection.fetchrow("""
                     SELECT stable_key FROM knowledge_documents
-                    WHERE snapshot_id = $1 AND kind = $2 AND id = $3
-                """, row["snapshot_id"], kind, requested_id)
+                    WHERE snapshot_id = $1 AND kind = $2
+                      AND (($3::bigint IS NOT NULL AND id = $3)
+                           OR ($4::text IS NOT NULL AND stable_key = $4))
+                """, row["snapshot_id"], kind, requested_id,
+                       requested_stable_key)
                 if target is not None:
                     rank = await connection.fetchval("""
                         SELECT count(*) FROM knowledge_documents

@@ -149,6 +149,26 @@ class PortalStoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(22, result["documents"][0]["id"])
         self.assertEqual(12, connection.fetch.await_args_list[0].args[-1])
 
+    async def test_wiki_stable_key_resolves_page_after_first_twelve(self) -> None:
+        connection = AsyncMock()
+        connection.fetchrow.side_effect = [
+            {"id": 2, "name": "demo", "snapshot_id": 7, "profile": {},
+             "document_kinds": "{}", "wiki_navigation": "{}"},
+            {"stable_key": "wiki:module-abc:function-xyz"},
+        ]
+        connection.fetchval.side_effect = [14, 20, 0]
+        connection.fetch.side_effect = [[{
+            "id": 19, "kind": "wiki-page", "stable_key": "wiki:module-abc:function-xyz",
+            "title": "功能", "content": "## 功能介绍", "evidence": [],
+            "fact_references": [],
+        }], []]
+        result = await repository_detail(
+            connection, 2, "wiki-page", 12, 0,
+            requested_stable_key="wiki:module-abc:function-xyz",
+        )
+        self.assertEqual(2, result["documents_page"])
+        self.assertEqual("wiki:module-abc:function-xyz", result["documents"][0]["stable_key"])
+
     async def test_repository_list_searches_alias_and_ssh_path(self) -> None:
         connection = AsyncMock()
         connection.fetch.return_value = []

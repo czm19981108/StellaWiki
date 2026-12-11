@@ -7,10 +7,13 @@ import re
 import tomllib
 import xml.etree.ElementTree as ET
 from collections import defaultdict
+from dataclasses import replace
 from pathlib import Path
 
-from stellawiki.domain.models import BuildSystem, Evidence, ProjectProfile, SourceStatistics
+from stellawiki.domain.models import BuildSystem, CodeRelation, Evidence, JavaAnalysis, ProjectProfile, SourceStatistics
 from stellawiki.analyzers.java import JavaAnalyzer
+from stellawiki.analyzers.python import PythonAnalyzer
+from stellawiki.analyzers.frontend import FrontendAnalyzer
 
 
 IGNORED_DIRECTORIES = {
@@ -38,6 +41,12 @@ LANGUAGE_BY_SUFFIX = {
     ".tsx": "typescript",
     ".js": "javascript",
     ".jsx": "javascript",
+    ".vue": "vue",
+    ".go": "go",
+    ".rs": "rust",
+    ".cs": "csharp",
+    ".php": "php",
+    ".kt": "kotlin",
 }
 
 # Curated technology labels; these include frameworks, SDKs, model libraries and stores.
@@ -103,9 +112,81 @@ class RepositoryProfiler:
         profile.frameworks = sorted(set(profile.frameworks))
         profile.modules = sorted(set(profile.modules))
         profile.dependencies = sorted(set(profile.dependencies))
+        analyses: list[JavaAnalysis] = []
+        failed_languages: set[str] = set()
         if "java" in profile.languages:
             profile.java_analysis = JavaAnalyzer().analyze(repo_root, profile.modules)
+            analyses.append(profile.java_analysis)
+            if profile.java_analysis.warnings:
+                failed_languages.add("java")
+        if "python" in profile.languages:
+            python_analysis = PythonAnalyzer().analyze(repo_root, profile.modules)
+            analyses.append(python_analysis)
+            if python_analysis.warnings:
+                failed_languages.add("python")
+        if any(language in profile.languages for language in ("vue", "javascript", "typescript")):
+            frontend_analysis = FrontendAnalyzer().analyze(repo_root, profile.modules)
+            analyses.append(frontend_analysis)
+            if frontend_analysis.warnings:
+                failed_languages.update({"vue", "javascript", "typescript"})
+        if analyses and (len(analyses) > 1 or profile.java_analysis is None):
+            merged = JavaAnalysis()
+            for analysis in analyses:
+                for name in (
+                    "components", "endpoints", "service_identities", "remote_calls",
+                    "message_endpoints", "rpc_endpoints", "relations", "sql_statements",
+                    "page_routes", "warnings",
+                ):
+                    getattr(merged, name).extend(getattr(analysis, name))
+            self._link_frontend_to_backend(merged)
+            self._resolve_internal_relations(merged)
+            profile.code_analysis = merged
+        for language, stats in profile.languages.items():
+            supported = language in {"java", "python", "javascript", "typescript", "vue"}
+            profile.analysis_coverage[language] = {
+                "status": ("partial" if language in failed_languages else "analyzed")
+                if supported else "not_analyzed",
+                "files": stats.files,
+                "scope": "common_static_patterns" if supported else "none",
+            }
         return profile
+
+    @staticmethod
+    def _resolve_internal_relations(analysis: JavaAnalysis) -> None:
+        names = {item.qualified_name for item in analysis.components}
+        suffixes: dict[str, list[str]] = defaultdict(list)
+        for name in names:
+            parts = name.split(".")
+            for index in range(1, len(parts)):
+                suffixes[".".join(parts[index:])].append(name)
+        resolved = []
+        for relation in analysis.relations:
+            if relation.target in names:
+                resolved.append(relation)
+                continue
+            matches = suffixes.get(relation.target, [])
+            resolved.append(replace(relation, target=matches[0]) if len(matches) == 1 else relation)
+        analysis.relations = resolved
+
+    @staticmethod
+    def _link_frontend_to_backend(analysis: JavaAnalysis) -> None:
+        def normalized(value: str) -> str:
+            return re.sub(r"\{[^}/]+\}|:[A-Za-z_]\w*", "{}", value).rstrip("/") or "/"
+
+        endpoints = {(normalized(endpoint.path), method): endpoint
+                     for endpoint in analysis.endpoints for method in endpoint.http_methods}
+        for call in analysis.remote_calls:
+            if not call.evidence.path.endswith((".vue", ".js", ".jsx", ".ts", ".tsx")):
+                continue
+            if not call.path.startswith("/"):
+                continue
+            for method in call.http_methods:
+                endpoint = endpoints.get((normalized(call.path), method))
+                if endpoint:
+                    analysis.relations.append(CodeRelation(
+                        call.caller, f"{endpoint.controller}.{endpoint.handler}",
+                        "frontend-http", call.evidence,
+                    ))
 
     @staticmethod
     def _manifest_paths(root: Path, names: set[str]) -> list[Path]:
@@ -177,6 +258,8 @@ class RepositoryProfiler:
             return
         profile.build_systems.append(BuildSystem.PYTHON)
         profile.evidence.extend(Evidence(path=self._relative(root, path)) for path in found)
+        profile.modules.extend(self._relative(root, path.parent) for path in found
+                               if path.parent != root)
         packages: set[str] = set()
         for path in found:
             try:
@@ -282,6 +365,8 @@ class RepositoryProfiler:
             return
         profile.build_systems.append(BuildSystem.NPM)
         for package_json in package_files:
+            if package_json.parent != root:
+                profile.modules.append(self._relative(root, package_json.parent))
             relative_package = self._relative(root, package_json)
             profile.evidence.append(Evidence(path=relative_package))
             try:

@@ -15,11 +15,11 @@ type RelatedKnowledge = {target_id: number; target_key: string; target_kind: str
 type BusinessAlias = {term: string; alias: string; fact_key: string; path: string; line_start: number};
 type Document = {id: number; kind: string; stable_key: string; title: string; content: string; evidence: Evidence[]; references?: FactReference[]; source_type?: string; module?: string; process_group?: string; related?: RelatedKnowledge[]; aliases?: BusinessAlias[]};
 type PageMeta = {page: number; page_size: number; total: number; total_pages: number};
-type WikiPageDefinition = {id: string; title: string; objective: string; document_kinds: string[]};
-type WikiNavigation = {version?: number; sections?: Array<{id: string; title: string; pages: WikiPageDefinition[]}>};
+type WikiPageDefinition = {id: string; title: string; objective: string; document_kinds?: string[]};
+type WikiNavigation = {version?: number; format?: string; sections?: Array<{id: string; title: string; pages: WikiPageDefinition[]}>};
 type BusinessCoverage = {eligible: number; included: number; model_input: number; cited: number; pages: number; source_only_pages: number; not_included: number};
 type BusinessExtraction = {scanned_files: number; eligible_files: number; extracted_facts: number; oversize_files: number; duplicate_excerpts: number; facts_by_type: Record<string, number>};
-type RepositoryDetail = Repository & PageMeta & {documents: Document[]; checksum?: string; profile?: {modules?: string[]}; wiki_navigation?: WikiNavigation; build_stats?: {business_generation_status?: string; degraded_reasons?: string[]; business_extraction?: BusinessExtraction; business_coverage?: Record<string, BusinessCoverage>; business_page_failures?: Record<string, string>; wiki_page_fallbacks?: Array<{stable_key: string; reason: string}>}};
+type RepositoryDetail = Repository & PageMeta & {documents: Document[]; checksum?: string; profile?: {modules?: string[]; analysis_coverage?: Record<string, {status: string; files: number; scope?: string}>}; wiki_navigation?: WikiNavigation; build_stats?: {business_generation_status?: string; degraded_reasons?: string[]; business_extraction?: BusinessExtraction; business_coverage?: Record<string, BusinessCoverage>; business_page_failures?: Record<string, string>; wiki_page_fallbacks?: Array<{stable_key: string; reason: string}>}};
 type Task = {id: number; repository_id: number; repository_name: string; status: string; attempts: number;
   repository_display_name?: string;
   max_attempts: number; branch?: string; commit_id?: string; error_summary?: string; updated_at?: string;
@@ -43,10 +43,10 @@ type ScanSubmission = {task_id: number; repository_id: number; repository_name: 
 const firstPage: PageMeta = {page: 1, page_size: 20, total: 0, total_pages: 1};
 
 const kindLabels: Record<string, string> = {
-  "repository-summary": "仓库摘要", "module-summary": "模块", component: "组件",
-  "http-endpoint": "接口", sql: "数据关系", relation: "调用关系",
+  "repository-summary": "仓库摘要", "module-summary": "模块", "analysis-coverage": "分析覆盖", component: "组件",
+  "http-endpoint": "接口", "page-route": "页面路由", sql: "数据关系", relation: "调用关系",
   "remote-call": "远程调用", "rpc-endpoint": "RPC", "message-endpoint": "消息端点",
-  "wiki-page": "工程 Wiki", "wiki-plan": "Wiki 规划", "business-fact": "业务候选事实",
+  "wiki-page": "Wiki 页面", "wiki-plan": "Wiki 规划", "business-fact": "业务候选事实",
   "business-overview": "业务概述", "business-terms": "业务术语",
   "business-rules": "显式规则与约束", "business-dictionary": "领域模型与数据字典",
   "business-process": "有证据的业务流程",
@@ -54,9 +54,9 @@ const kindLabels: Record<string, string> = {
 const scanPhaseLabels: Record<string, string> = {clone: "克隆代码", profile: "分析代码", "business-facts": "抽取业务事实", "module-summary": "模块摘要", "repository-summary": "仓库摘要", "wiki-plan": "规划 Wiki", "wiki-page": "生成 Wiki 页", "business-pages": "生成业务页", "business-overview": "业务概述", "business-terms": "业务术语", "business-rules": "业务规则", "business-dictionary": "数据字典", embedding: "生成向量", "document-embedding": "生成向量", publish: "发布快照", complete: "完成"};
 
 const wikiSections: WikiSectionDefinition[] = [
-  {id: "business", title: "业务知识", description: "依据候选事实生成，逐条查看来源", kinds: ["business-overview", "business-terms", "business-rules", "business-dictionary", "business-process", "business-fact"]},
-  {id: "overview", title: "项目概述", description: "仓库定位与整体能力", kinds: ["repository-summary"]},
-  {id: "architecture", title: "系统架构", description: "模块、组件与内部依赖", kinds: ["module-summary", "component", "relation"]},
+  {id: "business", title: "业务事实索引", description: "候选事实及来源摘录", kinds: ["business-overview", "business-terms", "business-rules", "business-dictionary", "business-process", "business-fact"]},
+  {id: "overview", title: "项目概述", description: "仓库定位与整体能力", kinds: ["repository-summary", "analysis-coverage"]},
+  {id: "architecture", title: "系统架构", description: "模块、组件与内部依赖", kinds: ["module-summary", "component", "page-route", "relation"]},
   {id: "features", title: "核心功能", description: "HTTP 与 RPC 对外能力", kinds: ["http-endpoint", "rpc-endpoint"]},
   {id: "data", title: "数据流与存储", description: "SQL、数据表与消息流", kinds: ["sql", "message-endpoint"]},
   {id: "integration", title: "外部系统集成", description: "跨服务远程调用", kinds: ["remote-call"]},
@@ -196,7 +196,7 @@ export default function Home() {
     setError(""); setBusy(true);
     try {
       let actualKind = kind;
-      let data = await getJson<RepositoryDetail>(`/backend/v1/repositories/${repositoryId}?kind=${encodeURIComponent(actualKind)}&page=${page}&page_size=12${preferredDocumentId ? `&document_id=${preferredDocumentId}` : ""}`);
+      let data = await getJson<RepositoryDetail>(`/backend/v1/repositories/${repositoryId}?kind=${encodeURIComponent(actualKind)}&page=${page}&page_size=12${preferredDocumentId ? `&document_id=${preferredDocumentId}` : ""}${preferredStableKey ? `&stable_key=${encodeURIComponent(preferredStableKey)}` : ""}`);
       if (actualKind === "wiki-page" && data.documents.length === 0 && !(data.document_kinds?.["wiki-page"] || 0)) {
         actualKind = "repository-summary";
         data = await getJson<RepositoryDetail>(`/backend/v1/repositories/${repositoryId}?kind=repository-summary&page=1&page_size=12`);
@@ -360,6 +360,7 @@ export default function Home() {
               <div><p>PROJECT WIKI</p><h2>{repositoryLabel(detail)}</h2><small>{detail.default_branch || "—"} · {shortCommit(detail.last_commit)}</small></div>
             </div>
             <div className="wiki-facts"><span><b>{detail.document_count || 0}</b> 篇知识</span><span><b>{detail.document_kinds?.["business-fact"] || 0}</b> 条业务候选事实</span></div>
+            {detail.profile?.analysis_coverage && <div className="wiki-source"><span>源码分析覆盖</span>{Object.entries(detail.profile.analysis_coverage).map(([language, coverage]) => <strong key={language}>{language}：{coverage.files} 个文件，{coverage.status === "not_analyzed" ? "未分析" : coverage.status === "analyzed" ? "已分析常见静态写法" : "部分分析"}</strong>)}</div>}
             {detail.build_stats?.business_extraction && <div className="wiki-source"><span>事实抽取</span><strong>扫描 {detail.build_stats.business_extraction.scanned_files} 个文件，可处理 {detail.build_stats.business_extraction.eligible_files} 个，抽取 {detail.build_stats.business_extraction.extracted_facts} 条事实</strong><strong>显式流程事实：{(detail.build_stats.business_extraction.facts_by_type?.["process-step"] || 0) + (detail.build_stats.business_extraction.facts_by_type?.["process-transition"] || 0)} 条；重复片段 {detail.build_stats.business_extraction.duplicate_excerpts} 条</strong></div>}
             {detail.build_stats?.business_coverage && <div className="wiki-source"><span>业务页覆盖</span>{(["business-overview", "business-terms"] as const).map(kind => {
               const coverage = detail.build_stats?.business_coverage?.[kind];
@@ -371,15 +372,16 @@ export default function Home() {
             <div className="wiki-source"><span>源仓库</span><code>{detail.ssh_url || "—"}</code><span>发布时间</span><strong>{formatDate(detail.published_at)}</strong></div>
             <nav className="wiki-tree">
               <p>页面目录</p>
-              {plannedSections.map(group => <details className="wiki-group generated-wiki-group" key={`planned-${group.id}`} open>
-                <summary><span><strong>{group.title}</strong><small>基于确定性事实生成</small></span><b>{group.pages.length}</b></summary>
-                <div className="wiki-pages generated-wiki-pages">{group.pages.map(page => {
+              {plannedSections.map((group, sectionIndex) => detail.wiki_navigation?.format === "business-wiki-v2" && group.id === "overview" ? <button key="planned-overview" className={`wiki-top-page ${selectedDocument?.stable_key === "wiki:overview:project-overview" ? "active" : ""}`} onClick={() => void selectWikiPage("wiki:overview:project-overview")}>1. 总览</button> : <details className="wiki-group generated-wiki-group" key={`planned-${group.id}`} open={group.id === "overview"}>
+                <summary><span><strong>{detail.wiki_navigation?.format === "business-wiki-v2" ? `${sectionIndex + 1}. ${group.title}` : group.title}</strong><small>{detail.wiki_navigation?.format === "business-wiki-v2" ? "模块介绍与功能详情" : "已发布的 Wiki 页面"}</small></span><b>{group.pages.length}</b></summary>
+                <div className="wiki-pages generated-wiki-pages">{group.pages.map((page, pageIndex) => {
                   const stableKey = `wiki:${group.id}:${page.id}`;
-                  return <button key={stableKey} className={selectedDocument?.stable_key === stableKey ? "active" : ""} onClick={() => void selectWikiPage(stableKey)} title={page.objective}><i/> {page.title}</button>;
+                  const label = detail.wiki_navigation?.format === "business-wiki-v2" && pageIndex > 0 ? `${sectionIndex + 1}.${pageIndex} ${page.title}` : page.title;
+                  return <button key={stableKey} className={selectedDocument?.stable_key === stableKey ? "active" : ""} onClick={() => void selectWikiPage(stableKey)} title={page.objective}><i/> {label}</button>;
                 })}</div>
               </details>)}
-              {plannedSections.length > 0 && <p className="wiki-index-label">事实索引</p>}
-              {wikiSections.filter(group => group.id === "business" || group.kinds.some(kind => (detail.document_kinds?.[kind] || 0) > 0)).map(group => <details className="wiki-group" key={group.id} open>
+              {plannedSections.length > 0 && <p className="wiki-index-label">事实索引 · 核对来源</p>}
+              {wikiSections.filter(group => group.id === "business" || group.kinds.some(kind => (detail.document_kinds?.[kind] || 0) > 0)).map(group => <details className="wiki-group" key={group.id}>
                 <summary><span><strong>{group.title}</strong><small>{group.description}</small></span><b>{group.kinds.reduce((sum, kind) => sum + (detail.document_kinds?.[kind] || 0), 0)}</b></summary>
                 <div className="wiki-kinds">{group.kinds.filter(kind => (detail.document_kinds?.[kind] || 0) > 0).map(kind => <div key={kind}>
                   <button className={detailKind === kind ? "active" : ""} onClick={() => selectFactKind(kind)}><span>{kindLabels[kind] || kind}</span><b>{detail.document_kinds?.[kind] || 0}</b></button>
@@ -461,6 +463,7 @@ function SearchFilters({knowledgeKind, onKnowledgeKind, businessType, onBusiness
 function WikiArticle({document, repository}: {document: Document; repository: RepositoryDetail}) {
   const router = useRouter();
   const references = document.references || [];
+  const pageSection = repository.wiki_navigation?.sections?.find(section => document.stable_key.startsWith(`wiki:${section.id}:`));
   function openCitation(number: number) {
     if (!references.some(item => item.number === number)) return;
     const panel = window.document.getElementById(`fact-panel-${document.id}`) as HTMLDetailsElement | null;
@@ -472,7 +475,7 @@ function WikiArticle({document, repository}: {document: Document; repository: Re
     }
   }
   return <>
-  <header className="article-head"><div><p className="eyebrow">{kindLabels[document.kind] || document.kind}</p><h1>{document.title}</h1><p>{repositoryLabel(repository)} · {repository.default_branch || "—"} · {shortCommit(repository.last_commit)}</p></div><span>已发布</span></header>
+  <header className="article-head"><div><p className="eyebrow">{pageSection ? `${pageSection.title} / ${repository.wiki_navigation?.format?.startsWith("business-wiki-") ? "业务 Wiki" : "工程 Wiki"}` : kindLabels[document.kind] || document.kind}</p><h1>{document.title}</h1><p>{repositoryLabel(repository)} · {repository.default_branch || "—"} · {shortCommit(repository.last_commit)}</p></div><span>已发布</span></header>
   {document.evidence?.length > 0 && <details className="source-panel"><summary>相关源码证据 <b>{document.evidence.length}</b></summary><div>{document.evidence.map((item, index) => <code key={index}>{item.path}:{item.line_start || "?"}{item.line_end && item.line_end !== item.line_start ? `-${item.line_end}` : ""}</code>)}</div></details>}
   {references.length > 0 && <p className="fact-reference-hint">点击正文中的 [F1] 等编号，可查看对应事实原文和源码位置。</p>}
   {document.kind === "business-fact" ? <><p className="fact-reference-hint">候选事实仅展示仓库原文，不代表经确认的业务规则或正式口径。来源：{document.source_type || "—"} · 模块：{document.module || "—"}{document.process_group ? ` · 流程组：${document.process_group}` : ""}</p><div className="fact-reference-panel"><pre>{document.content}</pre></div></> : <div className="article-content"><WikiContent content={document.content} onCitation={openCitation}/></div>}

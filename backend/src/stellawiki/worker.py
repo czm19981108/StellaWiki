@@ -15,6 +15,7 @@ import asyncpg
 from stellawiki.analyzers import RepositoryProfiler
 from stellawiki.business_facts import BUSINESS_FACT_VERSION, extract_business_facts
 from stellawiki.business_knowledge import build_business_documents
+from stellawiki.business_wiki import build_business_wiki
 from stellawiki.business_links import (
     BUSINESS_LINK_VERSION, build_business_technical_links, extract_explicit_aliases,
 )
@@ -203,7 +204,8 @@ async def process_task(pool, task_id: int, workspace_root: Path) -> None:
         degraded_reasons: list[str] = []
         try:
             documents = await builder.build(
-                repository["name"], branch, commit, profile_data, embed=False
+                repository["name"], branch, commit, profile_data, embed=False,
+                build_wiki=False,
             )
         except (RuntimeError, SummaryTruncatedError) as exc:
             logger.warning("scan task %s technical generation degraded: %s", task_id, type(exc).__name__)
@@ -230,6 +232,24 @@ async def process_task(pool, task_id: int, workspace_root: Path) -> None:
         documents.extend(business_documents)
         process_documents = build_business_process_documents(business_facts)
         documents.extend(process_documents)
+        wiki_stats: dict = {}
+        wiki_documents = await build_business_wiki(
+            repository["name"], business_facts, documents, client, stats=wiki_stats,
+            use_model="chat" not in degraded_reasons,
+        )
+        documents.extend(wiki_documents)
+        wiki_stats["generated_wiki_pages"] = sum(
+            item.kind == "wiki-page" for item in wiki_documents
+        )
+        wiki_stats["wiki_page_fallbacks"] = wiki_stats.get("business_wiki_page_failures", [])
+        wiki_stats["wiki_plan_fallback_reason"] = (
+            None if wiki_stats.get("business_wiki_plan_status") == "complete"
+            else wiki_stats.get("business_wiki_plan_status", "NoSourceRecords")
+        )
+        if wiki_stats.get("business_wiki_plan_status") != "complete":
+            degraded_reasons.append("wiki-plan")
+        if wiki_stats.get("business_wiki_page_failures"):
+            degraded_reasons.append("wiki-page")
         business_links = build_business_technical_links(business_facts, documents)
         business_aliases = extract_explicit_aliases(business_facts)
         if business_degraded:
@@ -252,6 +272,7 @@ async def process_task(pool, task_id: int, workspace_root: Path) -> None:
                 document.embedding = []
         build_stats = dict(builder.stats)
         build_stats.update(business_stats)
+        build_stats.update(wiki_stats)
         build_stats["business_extraction"] = extraction_stats
         build_stats["total_documents"] = len(documents)
         build_stats["business_facts"] = len(business_facts)
@@ -259,7 +280,9 @@ async def process_task(pool, task_id: int, workspace_root: Path) -> None:
         build_stats["business_aliases"] = len(business_aliases)
         build_stats["business_process_pages"] = len(process_documents)
         build_stats["business_generation_status"] = (
-            "degraded" if business_degraded or "embedding" in degraded_reasons else "complete"
+            "degraded" if business_degraded or any(
+                reason in degraded_reasons for reason in ("embedding", "wiki-plan", "wiki-page")
+            ) else "complete"
         )
         build_stats["degraded_reasons"] = degraded_reasons
         build_stats["source_snapshot_id"] = source_snapshot_id

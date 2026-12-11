@@ -91,7 +91,8 @@ class KnowledgeBuilder:
             raise ValueError("wiki page minimum cannot exceed its limit")
 
     async def build(self, repository_name: str, branch: str, commit: str,
-                    profile: dict[str, Any], *, embed: bool = True) -> list[KnowledgeDocument]:
+                    profile: dict[str, Any], *, embed: bool = True,
+                    build_wiki: bool = True) -> list[KnowledgeDocument]:
         self.stats = {
             "total_documents": 0,
             "generated_summaries": 0,
@@ -105,6 +106,9 @@ class KnowledgeBuilder:
             "reused_wiki_pages": 0,
             "wiki_page_budget": 0,
             "wiki_plan_fallback_reason": None,
+            "wiki_plan_invalid_reason": None,
+            "wiki_plan_repair_attempted": False,
+            "wiki_plan_repair_succeeded": False,
             "wiki_page_fallbacks": [],
         }
         documents = self._fact_documents(profile)
@@ -164,10 +168,10 @@ class KnowledgeBuilder:
                 source_hash=repository_source_hash,
             ))
             self.stats["generated_summaries"] += 1
-        wiki_documents = await self._build_wiki(
-            repository_name, branch, commit, profile, documents
-        )
-        documents.extend(wiki_documents)
+        if build_wiki:
+            documents.extend(await self._build_wiki(
+                repository_name, branch, commit, profile, documents
+            ))
         documents = self._deduplicate(documents)
         documents.sort(key=lambda item: (item.kind, item.stable_key))
         for document in documents:
@@ -208,7 +212,8 @@ class KnowledgeBuilder:
             f"模块：{module}\n{label}：\n" +
             json.dumps(payload, ensure_ascii=False) +
             "\n请生成不超过 1200 个中文字符的模块职责与结构摘要；"
-            "必须保留覆盖数量，不要逐条复述代表样例。",
+            "必须保留覆盖数量，不要逐条复述代表样例。"
+            "analysis_coverage 标为 not_analyzed 的语言只能写未分析，不能写确认有 0 个组件或接口。",
             "module-summary", self.module_summary_max_tokens,
         )
 
@@ -231,7 +236,8 @@ class KnowledgeBuilder:
             "依次使用 Markdown 二级标题：项目概述、架构设计与组件交互、核心功能、"
             "数据流与外部集成。每一节必须引用输入中真实存在的模块名称、能力或覆盖数量；"
             "不得根据名称猜测业务含义，不得补写输入中不存在的调用方向、数据流或组件职责；"
-            "证据不足时明确写‘当前静态证据不足以确认’，完整逐项事实由独立知识文档承载。",
+            "证据不足时明确写‘当前静态证据不足以确认’；未分析的语言必须写‘未分析’，"
+            "不能把缺少事实表述为确认有 0 个组件或接口。完整逐项事实由独立知识文档承载。",
             "repository-summary", self.repository_summary_max_tokens,
         )
 
@@ -268,6 +274,27 @@ class KnowledgeBuilder:
                 self.stats["wiki_plan_fallback_reason"] = type(exc).__name__
                 raw_plan = ""
             plan = self._parse_wiki_plan(raw_plan, usable, page_budget)
+            if self.stats["wiki_plan_fallback_reason"] == "InvalidPlan":
+                self.stats["wiki_plan_repair_attempted"] = True
+                try:
+                    repaired = await self._call_summary(
+                        self._wiki_plan_prompt(repository_name, plan_input)
+                        + "\n上一次输出未通过结构或源码证据校验。请重新生成：顶层必须是"
+                        "含 sections 数组的 JSON 对象，必须包含 id 为 overview 的章节；"
+                        "每页 document_kinds 只能使用上方 document_counts 中存在的类型，"
+                        "页面要有可定位的源码事实。只返回 JSON 对象。",
+                        "wiki-plan", self.wiki_plan_max_tokens,
+                    )
+                except RuntimeError as exc:
+                    self.stats["wiki_plan_repair_error"] = type(exc).__name__
+                else:
+                    self.stats["wiki_plan_fallback_reason"] = None
+                    repaired_plan = self._parse_wiki_plan(
+                        repaired, usable, page_budget
+                    )
+                    if self.stats["wiki_plan_fallback_reason"] is None:
+                        self.stats["wiki_plan_repair_succeeded"] = True
+                        plan = repaired_plan
         plan_document = KnowledgeDocument(
             kind="wiki-plan", stable_key="wiki-plan", title="Wiki 页面规划",
             content=json.dumps(plan, ensure_ascii=False, sort_keys=True),
@@ -403,13 +430,21 @@ class KnowledgeBuilder:
         self, raw: str, documents: list[KnowledgeDocument], page_limit: int,
     ) -> dict[str, Any]:
         available = {document.kind for document in documents}
+        invalid_reason = "invalid-json"
         try:
             cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw.strip())
             start, end = cleaned.find("{"), cleaned.rfind("}")
             value = json.loads(cleaned[start:end + 1])
+            invalid_reason = "invalid-root"
+            if not isinstance(value, dict):
+                raise ValueError("wiki plan root must be an object")
+            invalid_reason = "no-valid-overview"
             sections = self._normalize_wiki_sections(
                 value.get("sections"), available, page_limit
             )
+            if not sections:
+                raise ValueError("wiki plan has no valid overview section")
+            invalid_reason = "no-evidence-backed-pages"
             sections = self._validate_wiki_sections(
                 sections, documents, page_limit
             )
@@ -419,7 +454,9 @@ class KnowledgeBuilder:
                 )
                 return {"version": 2, "sections": sections}
         except (AttributeError, json.JSONDecodeError, TypeError, ValueError):
-            pass
+            self.stats["wiki_plan_invalid_reason"] = invalid_reason
+        else:
+            self.stats["wiki_plan_invalid_reason"] = invalid_reason
         if self.stats.get("wiki_plan_fallback_reason") is None:
             self.stats["wiki_plan_fallback_reason"] = "InvalidPlan"
         fallback = self._fallback_wiki_sections(available)
@@ -582,10 +619,10 @@ class KnowledgeBuilder:
         """Calculate a language-neutral 4..hard-limit page budget."""
         counts = Counter(document.kind for document in documents)
         topic_groups = (
-            ("repository-summary", "module-summary"),
-            ("module-summary", "component"),
+            ("repository-summary", "module-summary", "analysis-coverage"),
+            ("module-summary", "component", "page-route"),
             ("relation",),
-            ("http-endpoint", "rpc-endpoint", "message-endpoint"),
+            ("http-endpoint", "page-route", "rpc-endpoint", "message-endpoint"),
             ("sql", "message-endpoint"),
             ("remote-call", "rpc-endpoint", "message-endpoint"),
         )
@@ -596,7 +633,7 @@ class KnowledgeBuilder:
             profile.get("modules") or []
         )
         entrypoint_count = sum(counts.get(kind, 0) for kind in (
-            "http-endpoint", "rpc-endpoint", "message-endpoint",
+            "http-endpoint", "page-route", "rpc-endpoint", "message-endpoint",
         ))
         relation_count = sum(counts.get(kind, 0) for kind in (
             "relation", "remote-call",
@@ -637,16 +674,16 @@ class KnowledgeBuilder:
         definitions = [
             ("overview", "项目概述", "project-overview", "项目简介与知识范围",
              "解释仓库的模块构成、技术边界和当前静态分析能够确认的整体能力。",
-             ["repository-summary", "module-summary"]),
+             ["repository-summary", "module-summary", "analysis-coverage"]),
             ("architecture", "系统架构", "architecture-boundaries", "架构设计与组件边界",
              "说明模块分层、组件类型、职责边界以及有证据支持的依赖结构。",
-             ["module-summary", "component"]),
+             ["module-summary", "component", "page-route"]),
             ("architecture", "系统架构", "component-interactions", "组件交互与调用关系",
              "说明组件之间已经被静态解析确认的调用、注入与依赖关系。",
              ["relation", "component"]),
             ("features", "核心功能", "service-capabilities", "核心功能与服务入口",
              "根据 HTTP、RPC 和消息端点说明系统对外提供的可核验能力。",
-             ["http-endpoint", "rpc-endpoint", "message-endpoint"]),
+             ["http-endpoint", "page-route", "rpc-endpoint", "message-endpoint"]),
             ("data", "数据流与存储", "data-flow", "数据流与持久化",
              "根据 SQL、消息端点和调用关系说明可以确认的数据读写与流转路径。",
              ["sql", "message-endpoint", "relation"]),
@@ -746,7 +783,8 @@ class KnowledgeBuilder:
             "7. 不要使用‘根据提供的信息’等对话措辞，不要编写部署、业务效果或性能结论。\n\n"
             "8. RPC direction=consumer 和消息 direction=producer 表示本仓库主动发出的调用；"
             "RPC provider 和消息 consumer 表示本仓库接收的入口，必须准确区分。\n"
-            "9. 正文控制在 2400 个中文字符以内，优先保证结论完整，禁止在句子或表格中途结束。\n\n"
+            "9. 标为未分析的语言不得写成确认有 0 个组件、接口或调用；前端页面路由不是后端 HTTP 接口。\n"
+            "10. 正文控制在 2400 个中文字符以内，优先保证结论完整，禁止在句子或表格中途结束。\n\n"
             "同类页面格式契约：\n" + format_contract + "\n\n"
             "确定性事实：\n" + "\n".join(facts)
         )
@@ -825,7 +863,7 @@ class KnowledgeBuilder:
                        facts: dict[str, Any]) -> dict[str, Any]:
         groups = (
             "components", "endpoints", "remote_calls", "rpc_endpoints",
-            "message_endpoints", "relations", "sql_statements",
+            "message_endpoints", "relations", "sql_statements", "page_routes",
         )
 
         def top_counts(values: list[str], limit: int = 20) -> dict[str, int]:
@@ -866,10 +904,15 @@ class KnowledgeBuilder:
                 f"{item.get('statement_id', '?')} tables={','.join(item.get('tables') or [])}"
                 for item in facts.get("sql_statements", [])
             ],
+            "page_routes": [
+                f"{item.get('framework', '?')} {item.get('path', '?')} -> {item.get('component', '?')}"
+                for item in facts.get("page_routes", [])
+            ],
         }
         digest: dict[str, Any] = {
             "strategy": "bounded-structural-digest-v1",
             "module": module,
+            "analysis_coverage": facts.get("analysis_coverage", {}),
             "complete_fact_counts": {
                 group: len(facts.get(group, [])) for group in groups
             },
@@ -1025,18 +1068,34 @@ class KnowledgeBuilder:
 
     @staticmethod
     def _analysis(profile: dict[str, Any]) -> dict[str, Any]:
-        value = profile.get("java_analysis")
+        value = profile.get("code_analysis") or profile.get("java_analysis")
         return value if isinstance(value, dict) else {}
 
     def _fact_documents(self, profile: dict[str, Any]) -> list[KnowledgeDocument]:
         analysis = self._analysis(profile)
         documents: list[KnowledgeDocument] = []
+        for language, coverage in sorted(profile.get("analysis_coverage", {}).items()):
+            if coverage.get("status") == "not_analyzed":
+                documents.append(KnowledgeDocument(
+                    "analysis-coverage", f"analysis-coverage:{language}",
+                    f"{language}：未分析",
+                    f"检测到 {coverage.get('files', 0)} 个 {language} 文件；该语言未分析，"
+                    "组件、接口、调用和数据访问数量未知，不能写成确认有 0 个。",
+                    [],
+                ))
         for component in analysis.get("components", []):
             documents.append(KnowledgeDocument(
                 "component", f"component:{component['qualified_name']}",
                 f"{component['kind']} {component['qualified_name']}",
                 f"类型={component['kind']} 模块={component['module']}",
                 [component["evidence"]],
+            ))
+        for route in analysis.get("page_routes", []):
+            documents.append(KnowledgeDocument(
+                "page-route", f"page-route:{route['framework']}:{route['path']}:{route['component']}",
+                f"{route['path']} → {route['component']}",
+                f"前端框架={route['framework']} 页面组件={route['component']}",
+                [route["evidence"]],
             ))
         for endpoint in analysis.get("endpoints", []):
             methods = ",".join(endpoint["http_methods"])
@@ -1099,7 +1158,9 @@ class KnowledgeBuilder:
 
         return {
             "module": module,
+            "analysis_coverage": profile.get("analysis_coverage", {}),
             "components": [item for item in analysis.get("components", []) if item.get("module") == module],
+            "page_routes": [item for item in analysis.get("page_routes", []) if belongs(item)],
             "endpoints": [item for item in analysis.get("endpoints", []) if belongs(item)],
             "remote_calls": [item for item in analysis.get("remote_calls", []) if belongs(item)],
             "rpc_endpoints": [item for item in analysis.get("rpc_endpoints", []) if belongs(item)],
@@ -1114,7 +1175,7 @@ class KnowledgeBuilder:
         output: list[dict[str, Any]] = []
         for group in (
             "components", "endpoints", "remote_calls", "rpc_endpoints",
-            "message_endpoints", "relations", "sql_statements",
+            "message_endpoints", "relations", "sql_statements", "page_routes",
         ):
             for item in facts.get(group, []):
                 evidence = item.get("evidence")

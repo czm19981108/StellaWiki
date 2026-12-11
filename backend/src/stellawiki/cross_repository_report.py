@@ -13,7 +13,7 @@ def _analysis(row) -> dict:
     profile = row["profile"] or {}
     if isinstance(profile, str):
         profile = json.loads(profile)
-    value = profile.get("java_analysis") if isinstance(profile, dict) else None
+    value = (profile.get("code_analysis") or profile.get("java_analysis")) if isinstance(profile, dict) else None
     return value if isinstance(value, dict) else {}
 
 

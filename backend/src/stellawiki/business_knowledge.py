@@ -12,7 +12,7 @@ from stellawiki.business_facts import BusinessFact
 from stellawiki.knowledge import KnowledgeDocument
 
 
-BUSINESS_KNOWLEDGE_VERSION = "business-pages-v4"
+BUSINESS_KNOWLEDGE_VERSION = "business-pages-v6"
 
 SECTIONS = (
     ("business-overview", "业务概述", {"document-statement", "explicit-comment", "test-assertion"}),
