@@ -32,6 +32,7 @@ tar -C "$repo_parent" -czf "$temporary" \
   --exclude="$repo_name/web/node_modules" \
   --exclude="$repo_name/web/.next" \
   --exclude="$repo_name/backend/.venv" \
+  --exclude="$repo_name/test-projects" \
   --exclude='*/.pytest_cache' \
   --exclude="$repo_name/.tar.gz" \
   --exclude='*/__pycache__' \
