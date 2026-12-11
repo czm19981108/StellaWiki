@@ -1,0 +1,2 @@
+pgvector/pgvector:0.8.6-pg17-bookworm
+rabbitmq:4.1.8-management-alpine

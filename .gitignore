@@ -1,0 +1,4 @@
+deployment/data/stellawiki-data.env
+deployment/kubernetes/stellawiki-secrets.env
+*.tar
+*.tar.sha256

@@ -1,0 +1,45 @@
+apiVersion: kubeadm.k8s.io/v1beta4
+kind: InitConfiguration
+localAPIEndpoint:
+  advertiseAddress: 12.103.47.192
+  bindPort: 6443
+nodeRegistration:
+  name: stellawiki-k8s-cp01
+  criSocket: unix:///run/containerd/containerd.sock
+  ignorePreflightErrors:
+    - SystemVerification
+  imagePullPolicy: Never
+  imagePullSerial: true
+  kubeletExtraArgs:
+    - name: node-ip
+      value: 12.103.47.192
+---
+apiVersion: kubeadm.k8s.io/v1beta4
+kind: ClusterConfiguration
+clusterName: stellawiki-test
+kubernetesVersion: v1.36.4
+controlPlaneEndpoint: stellawiki-k8s-api:6443
+imageRepository: registry.k8s.io
+networking:
+  dnsDomain: cluster.local
+  podSubnet: 10.244.0.0/16
+  serviceSubnet: 10.96.0.0/12
+apiServer:
+  certSANs:
+    - 12.103.47.192
+    - stellawiki-k8s-api
+    - stellawiki-k8s-cp01
+etcd:
+  local:
+    dataDir: /var/lib/etcd
+---
+apiVersion: kubelet.config.k8s.io/v1beta1
+kind: KubeletConfiguration
+cgroupDriver: systemd
+containerRuntimeEndpoint: unix:///run/containerd/containerd.sock
+failCgroupV1: false
+rotateCertificates: true
+---
+apiVersion: kubeproxy.config.k8s.io/v1alpha1
+kind: KubeProxyConfiguration
+mode: iptables

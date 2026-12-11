@@ -1,0 +1,133 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: stellawiki-api
+  namespace: stellawiki
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: stellawiki-api}
+  template:
+    metadata:
+      labels: {app: stellawiki-api}
+    spec:
+      nodeSelector:
+        stellawiki.io/workload: "true"
+      containers:
+        - name: api
+          image: __API_IMAGE__
+          imagePullPolicy: IfNotPresent
+          ports:
+            - {name: http, containerPort: 8000}
+          envFrom:
+            - configMapRef: {name: stellawiki-config}
+            - secretRef: {name: stellawiki-secrets}
+          readinessProbe:
+            httpGet: {path: /ready, port: http}
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: {path: /health, port: http}
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          resources:
+            requests: {cpu: 250m, memory: 512Mi}
+            limits: {cpu: "2", memory: 2Gi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: stellawiki-api
+  namespace: stellawiki
+spec:
+  selector: {app: stellawiki-api}
+  ports:
+    - {name: http, port: 8000, targetPort: http, nodePort: 30800}
+  type: NodePort
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: stellawiki-worker
+  namespace: stellawiki
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: stellawiki-worker}
+  template:
+    metadata:
+      labels: {app: stellawiki-worker}
+    spec:
+      nodeSelector:
+        stellawiki.io/workload: "true"
+      containers:
+        - name: worker
+          image: __WORKER_IMAGE__
+          imagePullPolicy: IfNotPresent
+          command: ["python", "-m", "stellawiki.worker"]
+          envFrom:
+            - configMapRef: {name: stellawiki-config}
+            - secretRef: {name: stellawiki-secrets}
+          livenessProbe:
+            exec: {command: ["sh", "-c", "kill -0 1"]}
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          resources:
+            requests: {cpu: 500m, memory: 1Gi}
+            limits: {cpu: "4", memory: 8Gi}
+          volumeMounts:
+            - {name: workspace, mountPath: /workspaces}
+            - {name: git-ssh, mountPath: /run/secrets/stellawiki-git-ssh, readOnly: true}
+      volumes:
+        - name: workspace
+          emptyDir: {sizeLimit: 100Gi}
+        - name: git-ssh
+          secret:
+            secretName: stellawiki-git-ssh
+            defaultMode: 256
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: stellawiki-web
+  namespace: stellawiki
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: stellawiki-web}
+  template:
+    metadata:
+      labels: {app: stellawiki-web}
+    spec:
+      nodeSelector:
+        stellawiki.io/workload: "true"
+      containers:
+        - name: web
+          image: __WEB_IMAGE__
+          imagePullPolicy: IfNotPresent
+          envFrom:
+            - configMapRef: {name: stellawiki-config}
+          ports:
+            - {name: http, containerPort: 3000}
+          readinessProbe:
+            httpGet: {path: /, port: http}
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: {path: /, port: http}
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {cpu: "1", memory: 1Gi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: stellawiki-web
+  namespace: stellawiki
+spec:
+  selector: {app: stellawiki-web}
+  ports:
+    - {name: http, port: 3000, targetPort: http, nodePort: 30080}
+  type: NodePort
