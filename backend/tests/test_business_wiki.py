@@ -19,6 +19,13 @@ class BusinessWikiTests(unittest.IsolatedAsyncioTestCase):
             "处理方法=createOrder", [{"path": "src/Order.py", "line_start": 20}],
         )]
 
+    async def test_fallback_keeps_multiline_evidence_inside_one_list_item(self):
+        self.sources[0].content = "处理方法=createOrder\n\n### 请求\n```java\nsubmit();\n```"
+        pages = await build_business_wiki("demo", [], self.sources, None, use_model=False)
+        self.assertTrue(pages)
+        self.assertTrue(any("submit();" in page.content for page in pages))
+        self.assertTrue(all("\n### 请求" not in page.content for page in pages))
+
     async def test_business_modules_and_functions_have_individual_pages(self):
         client = MagicMock()
         client.summarize = AsyncMock(side_effect=[

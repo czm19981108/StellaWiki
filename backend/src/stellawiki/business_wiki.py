@@ -42,7 +42,7 @@ def _inventory(facts: list[BusinessFact], documents: list[KnowledgeDocument]) ->
     for fact in facts:
         records.append({
             "key": fact.stable_key, "kind": fact.fact_type,
-            "text": fact.content[:300],
+            "text": " ".join(fact.content[:300].split()),
             "evidence": [{"path": fact.path, "line_start": fact.line_start,
                           "line_end": fact.line_end}],
         })
@@ -50,7 +50,7 @@ def _inventory(facts: list[BusinessFact], documents: list[KnowledgeDocument]) ->
         if document.kind in SOURCE_KINDS and document.evidence:
             records.append({
                 "key": document.stable_key, "kind": document.kind,
-                "text": f"{document.title}：{document.content}"[:300],
+                "text": " ".join(f"{document.title}：{document.content}"[:300].split()),
                 "evidence": document.evidence[:3],
             })
     # Round robin by kind prevents a large API list from hiding rules and flows.
