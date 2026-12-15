@@ -19,6 +19,14 @@ class BusinessWikiTests(unittest.IsolatedAsyncioTestCase):
             "处理方法=createOrder", [{"path": "src/Order.py", "line_start": 20}],
         )]
 
+    async def test_process_citations_are_scoped_to_the_original_document(self):
+        self.sources[0].kind = "business-process"
+        self.sources[0].content = "审核通过 [F99]"
+        pages = await build_business_wiki("demo", [], self.sources, None, use_model=False)
+        self.assertNotIn("[F99]", pages[1].content)
+        self.assertIn("[F1]", pages[1].content)
+        self.assertEqual([1], [ref["number"] for ref in pages[1].references])
+
     async def test_fallback_keeps_multiline_evidence_inside_one_list_item(self):
         self.sources[0].content = "处理方法=createOrder\n\n### 请求\n```java\nsubmit();\n```"
         pages = await build_business_wiki("demo", [], self.sources, None, use_model=False)

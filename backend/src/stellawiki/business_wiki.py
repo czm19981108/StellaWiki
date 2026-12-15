@@ -53,6 +53,10 @@ def _inventory(facts: list[BusinessFact], documents: list[KnowledgeDocument]) ->
                 "text": " ".join(f"{document.title}：{document.content}"[:300].split()),
                 "evidence": document.evidence[:3],
             })
+    # References in a process document are local to that document. Never
+    # interpret them as citations against the new page's inventory.
+    for record in records:
+        record["text"] = re.sub(r"\[F([1-9]\d*)\]", r"（原文编号 \1）", record["text"])
     # Round robin by kind prevents a large API list from hiding rules and flows.
     buckets: dict[str, list[dict]] = defaultdict(list)
     for record in sorted(records, key=lambda item: item["key"]):
@@ -135,13 +139,14 @@ def _page_prompt(repository: str, page_type: str, title: str,
         "功能页必须包含‘功能介绍’和‘实现依据’。"
         "其余栏目只在有事实支持时输出；每段或每条步骤末尾标注真实的 [F编号]。"
         "功能页的业务逻辑按有证据的处理顺序写编号步骤；无法证明顺序时说明已知动作，不编造顺序。"
-        "优先用简短段落、编号步骤和必要的表格解释业务；不要机械罗列类名、方法名或接口。"
+        "使用简短段落、列表和编号步骤解释业务；不要机械罗列类名、方法名或接口。"
+        "不要使用表格、代码块或三级标题。每个列表项必须单独引用，如 [F1][F2]，禁止合写或使用脚注。"
         "不得把代码目录当成业务模块，不得把源码未覆盖写成 0 个。"
         "不得编造产品文档、历史迭代、状态迁移、异常分支、业务效果或模块调用方向。"
         "没有产品文档依据时，实现依据只引用下面的源码证据。"
         "如果证据仅能证明技术入口，不足以确认业务含义，直接说明边界。"
         "不要输出一级标题、空栏目或泛泛的占位话术。正文控制在 2200 个中文字符以内，"
-        "句子与表格必须完整。\n"
+        "句子必须完整。\n"
         f"已识别的模块或功能：{json.dumps(related_items, ensure_ascii=False)}\n"
         f"源码事实：\n{_source_lines(records, numbers)}"
     )
