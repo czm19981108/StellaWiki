@@ -177,7 +177,8 @@ async def build_business_documents(facts: list[BusinessFact], client, *,
                 "重复或纯技术片段可以略去，严禁为凑数量推测业务含义。"
                 "每一条非标题内容必须以至少一个真实编号 [F数字] 结尾。"
                 "无法确认业务含义时保留原文或说明未知。不要补写制度、流程或字段语义。"
-                "仅输出 Markdown 二级标题和无序列表；不要输出代码块。\n"
+                "仅输出 Markdown 二级标题和无序列表；不要输出代码块。"
+                "标题行以 ## 加空格开头，其他每行均以减号加空格开头，句末标点放在来源编号之前。\n"
                 + json.dumps(prompt_facts, ensure_ascii=False)
             )
             if model_enabled:
@@ -186,6 +187,7 @@ async def build_business_documents(facts: list[BusinessFact], client, *,
                     generated = (await client.summarize(
                         prompt, phase=kind, max_tokens=max_tokens
                     )).strip()
+                    generated = re.sub(r"(?m)^[ \t]*[*+][ \t]+", "- ", generated)
                     failures = _format_failures(generated, len(selected))
                     if failures:
                         if stats is not None:

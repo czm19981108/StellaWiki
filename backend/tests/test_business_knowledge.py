@@ -20,6 +20,15 @@ FACTS = [
 
 
 class BusinessKnowledgeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_markdown_bullet_variants_still_require_valid_citations(self):
+        client = MagicMock()
+        client.summarize = AsyncMock(side_effect=["## 规则\n* 金额最小值 1。[F1]",
+                                                  "## 字段\n+ 金额字段。[F99]"])
+        docs, degraded = await build_business_documents(FACTS, client)
+        self.assertTrue(degraded)
+        self.assertIn("- 金额最小值", docs[0].content)
+        self.assertNotIn("[F99]", docs[1].content)
+
     async def test_generated_rule_keeps_resolvable_source_reference(self):
         client = MagicMock()
         client.summarize = AsyncMock(side_effect=["## 显式规则与约束\n- 金额字段标注最小值 1。[F1]",

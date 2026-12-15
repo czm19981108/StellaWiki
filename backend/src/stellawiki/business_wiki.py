@@ -129,18 +129,20 @@ def _page_prompt(repository: str, page_type: str, title: str,
                  records: list[dict], numbers: list[int],
                  related_items: list[dict]) -> str:
     headings = "；".join(PAGE_HEADINGS[page_type])
+    required = "、".join(f"## {h}" for h in PAGE_HEADINGS[page_type]
+                         if h in REQUIRED_HEADINGS[page_type])
     return (
         f"为 {repository} 的《{title}》撰写面向开发人员的业务 Wiki。"
         f"页面类型={page_type}。允许的栏目及顺序：{headings}。\n"
         "栏目标题必须与上述文字逐字一致，使用 ## 二级标题并保持顺序；"
         + ("必须包含 ## 业务模块，每个模块一条带来源的列表项。" if related_items and page_type == "overview"
            else "必须包含 ## 功能列表，每项功能一条带来源的列表项。" if related_items else "")
-        + "总览必须包含‘代码库定位’，模块页必须包含‘模块介绍’，"
-        "功能页必须包含‘功能介绍’和‘实现依据’。"
+        + f"本页必填标题为 {required}，第一行直接输出第一个必填标题。\n"
         "其余栏目只在有事实支持时输出；每段或每条步骤末尾标注真实的 [F编号]。"
         "功能页的业务逻辑按有证据的处理顺序写编号步骤；无法证明顺序时说明已知动作，不编造顺序。"
         "使用简短段落、列表和编号步骤解释业务；不要机械罗列类名、方法名或接口。"
-        "不要使用表格、代码块或三级标题。每个列表项必须单独引用，如 [F1][F2]，禁止合写或使用脚注。"
+        "不要使用表格、代码块或三级标题。每个列表项必须单独引用，禁止合写或使用脚注。"
+        f"例如段落末尾使用 [F{numbers[0]}]，每次必须选择与内容对应的实际编号。"
         "不得把代码目录当成业务模块，不得把源码未覆盖写成 0 个。"
         "不得编造产品文档、历史迭代、状态迁移、异常分支、业务效果或模块调用方向。"
         "没有产品文档依据时，实现依据只引用下面的源码证据。"
