@@ -279,12 +279,9 @@ async def load_incremental_cache(
         WHERE s.repository_id = $1 AND s.parser_version = $2
           AND s.generator_model = $3 AND s.embedding_model = $4
           AND s.embedding_dimensions = $5 AND s.status = 'published'
-          AND (s.business_generation_status IS NULL OR s.business_generation_status = 'complete')
-          AND s.document_count = (
-              SELECT count(*) FROM knowledge_documents d
-              WHERE d.snapshot_id = s.id AND d.source_hash IS NOT NULL
-                AND d.embedding_hash IS NOT NULL AND d.embedding IS NOT NULL
-          )
+          AND (s.business_generation_status IS NULL OR s.business_generation_status = 'complete'
+               OR s.build_stats->>'retry_schema' = '1')
+        ORDER BY s.id DESC
         LIMIT 1
     """, repository_id, parser_version, generator_model, embedding_model,
          embedding_dimensions)
@@ -306,7 +303,7 @@ async def load_incremental_cache(
         cache[row["stable_key"]] = KnowledgeDocument(
             kind=row["kind"], stable_key=row["stable_key"], title=row["title"],
             content=row["content"], evidence=evidence or [], references=references or [],
-            embedding=_vector_values(row["embedding"]),
+            embedding=_vector_values(row["embedding"]) if row["embedding"] else [],
             source_hash=row["source_hash"], embedding_hash=row["embedding_hash"],
         )
     return snapshot_id, cache

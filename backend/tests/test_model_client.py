@@ -328,6 +328,32 @@ class ModelClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(["failed", "succeeded"], [event["status"] for event in events])
         self.assertEqual("HTTPStatusError", events[0]["error_type"])
 
+    async def test_429_uses_retry_after_and_backoff_for_both_services(self):
+        client = ModelClient("http://model/v1", "key", "chat", "embed", 2,
+                             max_attempts=3, retry_backoff=3)
+        limited = FakeStreamResponse([], 429)
+        limited.response.headers["Retry-After"] = "5"
+        http = AsyncMock()
+        http.__aenter__.return_value = http
+        http.stream = Mock(side_effect=[limited, limited, chat_stream("ok")])
+        http.post.side_effect = [limited.response, FakeResponse({
+            "data": [{"embedding": [0.1, 0.2]}]})]
+        with patch("stellawiki.model_client.httpx.AsyncClient", return_value=http), \
+                patch("asyncio.sleep", new_callable=AsyncMock) as sleep:
+            self.assertEqual("ok", await client.summarize("sample"))
+            self.assertEqual([[0.1, 0.2]], await client.embed(["text"]))
+            self.assertEqual([5, 6, 5], [call.args[0] for call in sleep.await_args_list])
+
+    async def test_independent_minimum_intervals(self):
+        client = ModelClient("http://model/v1", "key", "chat", "embed", 2)
+        with patch.dict(os.environ, CHAT_MIN_INTERVAL_SECONDS="4", EMBEDDING_MIN_INTERVAL_SECONDS="1"), \
+                patch("asyncio.sleep", new_callable=AsyncMock) as sleep:
+            await client._pace("CHAT")
+            await client._pace("EMBEDDING")
+            sleep.assert_not_called()
+            await client._pace("CHAT")
+            self.assertAlmostEqual(sleep.await_args.args[0], 4, delta=0.1)
+
     async def test_does_not_retry_non_retryable_gateway_status(self) -> None:
         http_client = AsyncMock()
         http_client.__aenter__.return_value = http_client

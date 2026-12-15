@@ -62,6 +62,17 @@ class BusinessWikiTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("F99", documents[1].content)
         self.assertTrue(documents[1].content.startswith("## 代码库定位"))
         self.assertIn("## 业务模块", documents[1].content)
+        retry = MagicMock()
+        retry.summarize = AsyncMock(return_value="## 代码库定位\n订单系统。[F1]\n## 业务模块\n订单管理。[F1]")
+        stats = {}
+        result = await build_business_wiki(
+            "demo", self.facts, self.sources, retry, stats=stats,
+            cache={doc.stable_key: doc for doc in documents})
+        retry.summarize.assert_awaited_once()
+        self.assertEqual("wiki-page", retry.summarize.await_args.kwargs["phase"])
+        self.assertTrue(stats["reused_business_plan"])
+        self.assertEqual(["model", "reused", "reused"], list(stats["wiki_page_sources"].values()))
+        self.assertIn("订单系统", result[1].content)
 
     async def test_invalid_plan_keeps_overview_and_no_fake_modules(self):
         client = MagicMock()

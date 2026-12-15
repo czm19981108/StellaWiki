@@ -4,6 +4,8 @@
 
 本地对比采用 Docker Desktop 两个 Compose 项目，见 `deployment/local/README.md`。StellaWiki 与 Kubernetes 共用应用 Dockerfile 和容器路径。可选 compare.yaml 只读加载外部缓存，使用 verify.py 对比正文。此模式仅验证阅读体验，不能据此认定扫描质量或内网部署通过。超过 2000 维时跳过 vector HNSW 索引，边界测试见 `backend/tests/test_scan_store_m4.py`。
 
+本地模型限流与增量重试见 `deployment/local/README.md`。带 `retry_schema=1` 的已发布降级快照允许按内容复用，源码回退正文需重新生成。页面来源见 `build_stats.wiki_page_sources`。评估生成质量应对同一提交分别实扫并分列回退、重试、模型用量，不将共享正文的展示比较作为生成质量证据。
+
 ## 项目与事实边界
 
 本地 Compose 从仓库外 models.env 读取独立的对话与嵌入服务地址和密钥，示例见 `deployment/local/models.env.example`。切换嵌入模型使用独立数据库，DeepWiki 继续使用自身配置。模型目录可访问与真实向量推理成功需分别验证。

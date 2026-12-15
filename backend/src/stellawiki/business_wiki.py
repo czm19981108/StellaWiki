@@ -129,7 +129,9 @@ def _page_prompt(repository: str, page_type: str, title: str,
         f"为 {repository} 的《{title}》撰写面向开发人员的业务 Wiki。"
         f"页面类型={page_type}。允许的栏目及顺序：{headings}。\n"
         "栏目标题必须与上述文字逐字一致，使用 ## 二级标题并保持顺序；"
-        "总览必须包含‘代码库定位’，模块页必须包含‘模块介绍’，"
+        + ("必须包含 ## 业务模块，每个模块一条带来源的列表项。" if related_items and page_type == "overview"
+           else "必须包含 ## 功能列表，每项功能一条带来源的列表项。" if related_items else "")
+        + "总览必须包含‘代码库定位’，模块页必须包含‘模块介绍’，"
         "功能页必须包含‘功能介绍’和‘实现依据’。"
         "其余栏目只在有事实支持时输出；每段或每条步骤末尾标注真实的 [F编号]。"
         "功能页的业务逻辑按有证据的处理顺序写编号步骤；无法证明顺序时说明已知动作，不编造顺序。"
@@ -256,7 +258,8 @@ def _canonical_implementation_basis(content: str, records: list[dict],
 async def build_business_wiki(repository: str, facts: list[BusinessFact],
                               source_documents: list[KnowledgeDocument], client,
                               *, stats: dict | None = None,
-                              use_model: bool = True) -> list[KnowledgeDocument]:
+                              use_model: bool = True,
+                              cache: dict[str, KnowledgeDocument] | None = None) -> list[KnowledgeDocument]:
     """Build a dynamic business outline. Failure of one page never stops others."""
     records = _inventory(facts, source_documents)
     if not records:
@@ -276,8 +279,14 @@ async def build_business_wiki(repository: str, facts: list[BusinessFact],
         "至少使用源码明确表达的业务规则、流程或接口所能证实的功能。\n"
         + json.dumps(plan_input, ensure_ascii=False)
     )
+    cache = cache or {}
+    plan_hash = _digest(WIKI_FORMAT_VERSION + repository + prompt)
+    previous = cache.get("wiki-plan")
     modules = []
-    if use_model:
+    if previous and previous.source_hash == plan_hash:
+        modules = _parse_plan(previous.content, records)
+        stats["reused_business_plan"] = True
+    if not modules and use_model:
         try:
             raw = await client.summarize(prompt, phase="wiki-plan",
                                          max_tokens=int(os.getenv("WIKI_PLAN_MAX_TOKENS", "4800")))
@@ -296,7 +305,7 @@ async def build_business_wiki(repository: str, facts: list[BusinessFact],
                 stats["business_wiki_plan_status"] = type(exc).__name__
         except RuntimeError as exc:
             stats["business_wiki_plan_status"] = type(exc).__name__
-    else:
+    elif not modules:
         stats["business_wiki_plan_status"] = "ChatUnavailable"
     page_limit = int(os.getenv("BUSINESS_WIKI_PAGE_LIMIT", "24"))
     if page_limit < 1:
@@ -355,19 +364,27 @@ async def build_business_wiki(repository: str, facts: list[BusinessFact],
         + list(range(1, min(len(records), 24) + 1))
     ))[:32]
     pages[0] = (*pages[0][:4], overview_numbers, modules)
-    navigation = {"version": 3, "format": WIKI_FORMAT_VERSION, "sections": sections}
+    navigation = {"version": 3, "format": WIKI_FORMAT_VERSION, "sections": sections,
+                  "modules": planned_modules}
+    stats["wiki_page_sources"] = {}
     output = [KnowledgeDocument(
         "wiki-plan", "wiki-plan", "业务 Wiki 目录",
         json.dumps(navigation, ensure_ascii=False),
-        source_hash=_digest(WIKI_FORMAT_VERSION + json.dumps(plan_input, ensure_ascii=False)),
+        source_hash=plan_hash if planned_modules else plan_hash + ":fallback",
     )]
     for section_id, page_id, title, page_type, numbers, related_items in pages:
         stable_key = f"wiki:{section_id}:{page_id}"
+        page_prompt = _page_prompt(repository, page_type, title, records, numbers, related_items)
+        page_hash = _digest(WIKI_FORMAT_VERSION + stable_key + page_prompt)
+        previous = cache.get(stable_key)
+        if previous and previous.source_hash == page_hash:
+            output.append(previous)
+            stats["wiki_page_sources"][stable_key] = "reused"
+            continue
+        stats["wiki_page_sources"][stable_key] = "model"
         try:
             if not use_model:
                 raise RuntimeError("chat unavailable")
-            page_prompt = _page_prompt(repository, page_type, title, records, numbers,
-                                       related_items)
             try:
                 content = await client.summarize(
                     page_prompt, phase="wiki-page",
@@ -396,16 +413,15 @@ async def build_business_wiki(repository: str, facts: list[BusinessFact],
                 "stable_key": stable_key, "reason": type(exc).__name__,
             })
             content = _fallback(page_type, title, records, numbers, related_items)
+            page_hash += ":fallback"
+            stats["wiki_page_sources"][stable_key] = "fallback"
             references = _page_references(content, records, numbers, page_type,
                                           bool(related_items))
         evidence = [item for reference in references for item in reference["evidence"]][:120]
         output.append(KnowledgeDocument(
             "wiki-page", stable_key, title, content, evidence=evidence,
             references=references,
-            source_hash=_digest(WIKI_FORMAT_VERSION + stable_key + json.dumps(
-                [(record["key"], record["text"]) for record in
-                 (records[number - 1] for number in numbers)], ensure_ascii=False,
-            )),
+            source_hash=page_hash,
         ))
     for document in output:
         document.embedding_hash = hashlib.sha256(

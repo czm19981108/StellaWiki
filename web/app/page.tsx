@@ -19,7 +19,7 @@ type WikiPageDefinition = {id: string; title: string; objective: string; documen
 type WikiNavigation = {version?: number; format?: string; sections?: Array<{id: string; title: string; pages: WikiPageDefinition[]}>};
 type BusinessCoverage = {eligible: number; included: number; model_input: number; cited: number; pages: number; source_only_pages: number; not_included: number};
 type BusinessExtraction = {scanned_files: number; eligible_files: number; extracted_facts: number; oversize_files: number; duplicate_excerpts: number; facts_by_type: Record<string, number>};
-type RepositoryDetail = Repository & PageMeta & {documents: Document[]; checksum?: string; profile?: {modules?: string[]; analysis_coverage?: Record<string, {status: string; files: number; scope?: string}>}; wiki_navigation?: WikiNavigation; build_stats?: {business_generation_status?: string; degraded_reasons?: string[]; business_extraction?: BusinessExtraction; business_coverage?: Record<string, BusinessCoverage>; business_page_failures?: Record<string, string>; wiki_page_fallbacks?: Array<{stable_key: string; reason: string}>}};
+type RepositoryDetail = Repository & PageMeta & {documents: Document[]; checksum?: string; profile?: {modules?: string[]; analysis_coverage?: Record<string, {status: string; files: number; scope?: string}>}; wiki_navigation?: WikiNavigation; build_stats?: {wiki_page_sources?: Record<string, "model" | "fallback" | "reused">; business_wiki_page_failures?: Array<{stable_key:string}>; business_generation_status?: string; degraded_reasons?: string[]; business_extraction?: BusinessExtraction; business_coverage?: Record<string, BusinessCoverage>; business_page_failures?: Record<string, string>; wiki_page_fallbacks?: Array<{stable_key: string; reason: string}>}};
 type Task = {id: number; repository_id: number; repository_name: string; status: string; attempts: number;
   repository_display_name?: string;
   max_attempts: number; branch?: string; commit_id?: string; error_summary?: string; updated_at?: string;
@@ -262,9 +262,9 @@ export default function Home() {
     await changePage(page => loadRepositories(page, normalized), 1);
   }
 
-  async function submitRepositoryScan(event: FormEvent) {
+  async function submitRepositoryScan(event: FormEvent, retryUrl?: string) {
     event.preventDefault();
-    const sshUrl = scanSshUrl.trim();
+    const sshUrl = retryUrl || scanSshUrl.trim();
     if (!sshUrl) return;
     setScanSubmitting(true); setScanError(""); setScanSubmission(null);
     try {
@@ -369,6 +369,10 @@ export default function Home() {
             {detail.build_stats?.business_page_failures && Object.keys(detail.build_stats.business_page_failures).length > 0 && <div className="wiki-source"><span>业务页回退</span>{Object.entries(detail.build_stats.business_page_failures).map(([key, reason]) => <code key={key}>{key}: {reason}</code>)}</div>}
             {detail.build_stats?.wiki_page_fallbacks && detail.build_stats.wiki_page_fallbacks.length > 0 && <div className="wiki-source"><span>Wiki 页回退</span>{detail.build_stats.wiki_page_fallbacks.map(item => <code key={item.stable_key}>{item.stable_key}: {item.reason}</code>)}</div>}
             {(detail.build_stats?.degraded_reasons?.length || detail.build_stats?.business_generation_status === "degraded") && <p className="fact-reference-hint">本次扫描已降级发布：{detail.build_stats?.degraded_reasons?.map(reason => ({chat: "工程摘要生成失败", "wiki-plan": "Wiki 规划使用确定性回退", "wiki-page": "部分 Wiki 页面使用源码事实回退", "business-chat": "业务摘要生成失败或引用无效", embedding: "向量生成失败"})[reason] || reason).join("、") || "模型服务异常"}。已保留可定位的源码事实；若向量生成失败，请使用关键词检索。</p>}
+            {detail.ssh_url && !!detail.build_stats?.degraded_reasons?.length && <div className="wiki-source">
+              <button disabled={scanSubmitting} onClick={event => void submitRepositoryScan(event, detail.ssh_url)}>重试失败阶段</button>
+              <span>{scanSubmitting ? "提交中…" : scanError || (scanSubmission?.repository_id === detail.id ? "任务 #" + scanSubmission.task_id + " 已提交，完成后请刷新" : "复用未变化且通过校验的结果")}</span>
+            </div>}
             <div className="wiki-source"><span>源仓库</span><code>{detail.ssh_url || "—"}</code><span>发布时间</span><strong>{formatDate(detail.published_at)}</strong></div>
             <nav className="wiki-tree">
               <p>页面目录</p>
@@ -475,7 +479,11 @@ function WikiArticle({document, repository}: {document: Document; repository: Re
     }
   }
   return <>
-  <header className="article-head"><div><p className="eyebrow">{pageSection ? `${pageSection.title} / ${repository.wiki_navigation?.format?.startsWith("business-wiki-") ? "业务 Wiki" : "工程 Wiki"}` : kindLabels[document.kind] || document.kind}</p><h1>{document.title}</h1><p>{repositoryLabel(repository)} · {repository.default_branch || "—"} · {shortCommit(repository.last_commit)}</p></div><span>已发布</span></header>
+  <header className="article-head"><div><p className="eyebrow">{pageSection ? `${pageSection.title} / ${repository.wiki_navigation?.format?.startsWith("business-wiki-") ? "业务 Wiki" : "工程 Wiki"}` : kindLabels[document.kind] || document.kind}</p><h1>{document.title}</h1><p>{repositoryLabel(repository)} · {repository.default_branch || "—"} · {shortCommit(repository.last_commit)}</p></div><span>{document.kind !== "wiki-page" ? "已发布" :
+    (
+      repository.build_stats?.wiki_page_sources?.[document.stable_key] === "reused" ? "AI 生成 · 已复用" :
+      repository.build_stats?.wiki_page_sources?.[document.stable_key] === "fallback" || repository.build_stats?.business_wiki_page_failures?.some(item => item.stable_key === document.stable_key) ? "源码回退" :
+      repository.build_stats?.wiki_page_sources?.[document.stable_key] === "model" ? "AI 生成" : "来源未标注")}</span></header>
   {document.evidence?.length > 0 && <details className="source-panel"><summary>相关源码证据 <b>{document.evidence.length}</b></summary><div>{document.evidence.map((item, index) => <code key={index}>{item.path}:{item.line_start || "?"}{item.line_end && item.line_end !== item.line_start ? `-${item.line_end}` : ""}</code>)}</div></details>}
   {references.length > 0 && <p className="fact-reference-hint">点击正文中的 [F1] 等编号，可查看对应事实原文和源码位置。</p>}
   {document.kind === "business-fact" ? <><p className="fact-reference-hint">候选事实仅展示仓库原文，不代表经确认的业务规则或正式口径。来源：{document.source_type || "—"} · 模块：{document.module || "—"}{document.process_group ? ` · 流程组：${document.process_group}` : ""}</p><div className="fact-reference-panel"><pre>{document.content}</pre></div></> : <div className="article-content"><WikiContent content={document.content} onCitation={openCitation}/></div>}

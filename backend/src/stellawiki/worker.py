@@ -48,6 +48,8 @@ MODEL_PROGRESS = {"module-summary": 3, "repository-summary": 4,
 def _source_backed_fallback_documents(builder: KnowledgeBuilder, profile: dict):
     """Use the same key deduplication as normal generation before publication."""
     documents = builder._deduplicate(builder._fact_documents(profile))
+    for summary in getattr(builder, "completed_modules", []):
+        summary.embedding_hash = builder._fingerprint(f"{summary.title}\n{summary.content}")
     for document in documents:
         document.source_hash = hashlib.sha256(
             f"{document.kind}\n{document.stable_key}\n{document.content}".encode()
@@ -55,7 +57,7 @@ def _source_backed_fallback_documents(builder: KnowledgeBuilder, profile: dict):
         document.embedding_hash = hashlib.sha256(
             f"{document.title}\n{document.content}".encode()
         ).hexdigest()
-    return documents
+    return documents + list(getattr(builder, "completed_modules", []))
 
 
 async def dispatch(pool, channel) -> None:
@@ -235,7 +237,7 @@ async def process_task(pool, task_id: int, workspace_root: Path) -> None:
         wiki_stats: dict = {}
         wiki_documents = await build_business_wiki(
             repository["name"], business_facts, documents, client, stats=wiki_stats,
-            use_model="chat" not in degraded_reasons,
+            use_model=True, cache=cache,
         )
         documents.extend(wiki_documents)
         wiki_stats["generated_wiki_pages"] = sum(
@@ -268,9 +270,9 @@ async def process_task(pool, task_id: int, workspace_root: Path) -> None:
         except RuntimeError as exc:
             logger.warning("scan task %s embedding degraded: %s", task_id, type(exc).__name__)
             degraded_reasons.append("embedding")
-            for document in documents:
-                document.embedding = []
+            # Keep completed batches for the next incremental retry.
         build_stats = dict(builder.stats)
+        build_stats["retry_schema"] = 1
         build_stats.update(business_stats)
         build_stats.update(wiki_stats)
         build_stats["business_extraction"] = extraction_stats

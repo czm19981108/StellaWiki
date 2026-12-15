@@ -114,6 +114,7 @@ class KnowledgeBuilder:
         documents = self._fact_documents(profile)
         modules = profile.get("modules") or ["."]
         module_summaries: list[KnowledgeDocument] = []
+        self.completed_modules = module_summaries
         for module in modules:
             facts = self._module_facts(module, profile)
             summary_facts = self._without_evidence(facts)

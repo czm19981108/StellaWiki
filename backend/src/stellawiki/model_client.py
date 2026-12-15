@@ -6,6 +6,7 @@ import asyncio
 import json
 import os
 import time
+from email.utils import parsedate_to_datetime
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -44,8 +45,33 @@ class ModelClient:
         self.retry_backoff = retry_backoff
         self.recorder = recorder
         self.summary_max_tokens = summary_max_tokens
+        self._next_request = {}
         if self.summary_max_tokens < 1:
             raise ValueError("summary max tokens must be positive")
+
+    async def _pace(self, kind: str) -> None:
+        interval = float(os.getenv(f"{kind}_MIN_INTERVAL_SECONDS", "0"))
+        if interval > 0:
+            now = time.monotonic()
+            slot = max(now, self._next_request.get(kind, now))
+            self._next_request[kind] = slot + interval
+            if slot > now:
+                await asyncio.sleep(slot - now)
+
+    def _delay(self, exc: Exception, attempt: int) -> float:
+        delay = min(120, self.retry_backoff * 2 ** (attempt - 1))
+        if isinstance(exc, httpx.HTTPStatusError):
+            hint = exc.response.headers.get("retry-after")
+            if hint:
+                try:
+                    seconds = int(hint)
+                except ValueError:
+                    try:
+                        seconds = parsedate_to_datetime(hint).timestamp() - time.time()
+                    except (ValueError, TypeError, OverflowError):
+                        return delay
+                return max(delay, seconds)
+        return delay
 
     @classmethod
     def from_env(cls) -> "ModelClient":
@@ -120,9 +146,12 @@ class ModelClient:
             "max_tokens": output_limit,
             "stream": True,
         }
+        if self.chat_model.lower() == "glm-4.7-flash":
+            payload["thinking"] = {"type": "disabled"}
         if os.getenv("CHAT_STREAM_INCLUDE_USAGE", "false").lower() in {"1", "true", "yes"}:
             payload["stream_options"] = {"include_usage": True}
         for attempt in range(1, self.max_attempts + 1):
+            await self._pace("CHAT")
             started = time.perf_counter()
             try:
                 content_parts: list[str] = []
@@ -214,8 +243,10 @@ class ModelClient:
                     "status": "failed", "error_type": type(exc).__name__,
                 })
                 if self._retryable_chat_error(exc) and attempt < self.max_attempts:
-                    await asyncio.sleep(self.retry_backoff * attempt)
-                    continue
+                    delay = self._delay(exc, attempt)
+                    if delay <= 120:
+                        await asyncio.sleep(delay)
+                        continue
                 if isinstance(exc, RuntimeError):
                     raise
                 raise RuntimeError(
@@ -237,6 +268,21 @@ class ModelClient:
         return content
 
     async def embed(self, texts: list[str], phase: str = "embedding") -> list[list[float]]:
+        for attempt in range(1, self.max_attempts + 1):
+            await self._pace("EMBEDDING")
+            try:
+                return await self._embed_once(texts, phase)
+            except RuntimeError as err:
+                cause = err.__cause__
+                if attempt == self.max_attempts or not self._retryable_chat_error(cause):
+                    raise
+                delay = self._delay(cause, attempt)
+                if delay > 120:
+                    raise
+                await asyncio.sleep(delay)
+        raise ValueError("max_attempts must be positive")
+
+    async def _embed_once(self, texts: list[str], phase: str) -> list[list[float]]:
         if not texts:
             return []
         started = time.perf_counter()

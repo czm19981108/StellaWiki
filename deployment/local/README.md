@@ -33,6 +33,12 @@ python verify.py D:\Private\WikiBackup "$($params.LocalRoot)\samples.txt"
 
 可加 -Project stella 或 -Project deep。取消 Compare 后执行 up 恢复标准 StellaWiki API。验证脚本读取两个 Web 代理与独立备份，逐页检查 ID 和正文，不发起扫描。浏览器分别访问 http://127.0.0.1:3001 和 http://127.0.0.1:3200 ，打开同一项目，展开第一组目录并切换第二篇，检查正文和刷新后定位。API 健康检查分别为 8001/health 和 8320/ready。若端口冲突，核对其他容器 HostConfig.PortBindings 和 Windows 监听进程。
 
+## 限流与增量重试
+
+本地 Compose 中每个扫描客户端分别对对话、向量请求设置 5 秒和 1 秒的最小发起间隔。多个 Worker 或其他应用共用同一密钥时仍可能竞争额度。单个请求最多尝试 5 次，遇到 429 等可恢复错误按 6、12、24、48 秒退避。若 Retry-After 更长则采用服务端等待时间，超过 120 秒时结束本轮请求。
+
+对降级结果使用重试按钮，扫描器会重新检出并核对当前分支内容。模型、维度、解析版本一致时，可复用已发布快照中的匹配摘要、业务页、目录、正文和向量。目录变化可能使关联页面重新生成。未发布的进程中间状态无法恢复。核验时查看正文来源、build_stats.wiki_page_sources 和 model_calls，区分 AI 生成、已复用、源码回退与旧版未标注页面。
+
 ## 与内网 Kubernetes 的边界
 
 StellaWiki 复用 backend、web Dockerfile，API 和两个 Worker 使用同一后端镜像内容。默认 local-p0 标签用于本机构建，可用 STELLA_TAG 指向本机已加载的同版发布镜像。对照 ../kubernetes/stellawiki-app.yaml，容器端口为 8000、3000，Worker 运行 python -m stellawiki.worker，使用 /workspaces 和只读 /run/secrets/stellawiki-git-ssh。对比覆盖文件不进入内网镜像。DeepWiki-Open 单独构建，Web 构建阶段保留 Next 默认分包，避免 CSS 作为脚本加载。
