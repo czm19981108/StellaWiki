@@ -25,15 +25,31 @@ if ($Action -eq 'build') {
     }
     return
 }
-$key = Get-Content -LiteralPath "$DeepWikiRoot/.env" | Where-Object { $_ -match '^\s*GOOGLE_API_KEY\s*=' } | Select-Object -Last 1
 $settings = @{
-    GOOGLE_API_KEY = ($key -split '=',2)[1].Trim().Trim('"',"'")
     ADAL_DIR = "$env:APPDATA/adalflow".Replace('\','/')
     CACHE_DIR = "$env:APPDATA/adalflow/wikicache".Replace('\','/')
 }
 $projects = @{}
-if ($Project -ne 'stella') { $projects.deep = @('-f',"$PSScriptRoot/deepwiki.yaml") }
+if ($Project -ne 'stella') {
+    $key = Get-Content -LiteralPath "$DeepWikiRoot/.env" | Where-Object { $_ -match '^\s*GOOGLE_API_KEY\s*=' } | Select-Object -Last 1
+    $settings.GOOGLE_API_KEY = ($key -split '=',2)[1].Trim().Trim('"',"'")
+    $projects.deep = @('-f',"$PSScriptRoot/deepwiki.yaml")
+}
 if ($Project -ne 'deep') {
+    $required = 'CHAT_BASE_URL','CHAT_API_KEY','CHAT_MODEL','CHAT_STREAM_INCLUDE_USAGE',
+        'EMBEDDING_BASE_URL','EMBEDDING_API_KEY','EMBEDDING_MODEL','EMBEDDING_DIMENSIONS',
+        'EMBEDDING_BATCH_SIZE','POSTGRES_DB'
+    foreach ($line in Get-Content -LiteralPath "$LocalRoot/models.env" -Encoding UTF8) {
+        if ($line -match '^\s*(#|$)') { continue }
+        $name,$value = $line -split '=',2
+        if ($name -cnotin $required -or $settings.ContainsKey("STELLA_$name") -or [string]::IsNullOrWhiteSpace($value)) {
+            throw 'Invalid, duplicate or empty models.env entry'
+        }
+        $settings["STELLA_$name"] = $value.Trim()
+    }
+    foreach ($name in $required) {
+        if (!$settings.ContainsKey("STELLA_$name")) { throw "Missing models.env field $name" }
+    }
     $settings.LOCAL_PASSWORD = (Get-Content "$LocalRoot/local.key" -Raw).Trim()
     $settings.MQ_HOSTNAME = (Get-Content "$LocalRoot/mq-hostname" -Raw).Trim()
     $settings.SSH_DIR = (Resolve-Path "$LocalRoot/git-ssh").Path.Replace('\','/')

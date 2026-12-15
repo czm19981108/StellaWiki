@@ -4,6 +4,14 @@ Windows PowerShell，Docker Desktop Linux 容器模式。在本目录执行。�
 
 ## 准备
 
+- 将 models.env.example 复制为私有目录下的 models.env，替换账户 ID 并填入两个平台各自的密钥。每行 KEY=value，不加引号。API 和 Worker 共用配置，缺项时终止，不回退到 DeepWiki 密钥。切换前确认队列为空且无运行中扫描。
+- 复用原 PostgreSQL 时，首次切换前执行 `docker exec stellawiki-postgres-1 createdb -U stellawiki stella_glm_bgem3`。新环境先将 POSTGRES_DB 设置为默认库 stellawiki。不同嵌入模型使用独立数据库，回退时恢复旧模型配置与原库名并执行 up。
+- 先核实 Workers Free 套餐和当天剩余额度。check 仅检查配置。允许发起真实请求后，在 PowerShell 执行以下命令，返回 1024 表示向量维度匹配。
+
+```powershell
+docker exec stellawiki-stellawiki-api-1 python -c "import asyncio; from stellawiki.model_client import ModelClient; print(len(asyncio.run(ModelClient.from_env().embed(['sample']))[0]))"
+```
+
 - DeepWiki-Open 工作树根目录的 .env 提供 GOOGLE_API_KEY。脚本仅提取该键。密钥会注入容器环境，不要分享 docker inspect 或展开后的 Compose 配置。
 - 仓库外私有目录放置 local.key（单行数据库和队列共用密码）、mq-hostname（原 RabbitMQ 主机名）、git-ssh 目录（真实 SSH 扫描另配凭据）。复用数据时必须匹配原密码和节点名，先备份并停止旧实例，禁止同时挂载同一数据目录启动两个实例。
 - 使用已有外部卷 stella-local-db、stella-local-mq。全新环境才使用 docker volume create 分别创建两卷，选择固定队列主机名。数据库只挂载 /var/lib/postgresql/data，队列挂载 /var/lib/rabbitmq。不得用清卷方式处理启动故障。

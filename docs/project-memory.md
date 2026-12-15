@@ -6,6 +6,8 @@
 
 ## 项目与事实边界
 
+本地 Compose 从仓库外 models.env 读取独立的对话与嵌入服务地址和密钥，示例见 `deployment/local/models.env.example`。切换嵌入模型使用独立数据库，DeepWiki 继续使用自身配置。模型目录可访问与真实向量推理成功需分别验证。
+
 - StellaWiki 扫描代码仓库，将确定性解析事实、源码证据、模型摘要、业务知识和 Wiki 页面组织为版本化知识快照。主要进程为 FastAPI API、扫描 Worker、Next.js Web；元数据与快照保存在 PostgreSQL，任务使用 RabbitMQ。总体设计见 `docs/architecture.md`。
 - 解析事实与模型推导分开保存；知识应绑定仓库、Commit 和源码位置。新快照通过校验后发布，失败不得覆盖上一已发布快照。具体行为仍以当前实现和测试为准。
 - 需求附件和用户验收意见是需求依据，不能把生成成功、自动格式检查或部署完成等同于业务验收。
