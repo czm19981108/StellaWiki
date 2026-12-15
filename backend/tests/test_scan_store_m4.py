@@ -4,12 +4,19 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from stellawiki.knowledge import KnowledgeDocument
 from stellawiki.business_facts import BusinessFact
 from stellawiki.scan_store import (
-    DuplicateDocumentKeyError, claim_task, fail_task, finish_unchanged_task, heartbeat,
+    DuplicateDocumentKeyError, claim_task, ensure_knowledge_schema, fail_task, finish_unchanged_task, heartbeat,
     publish_and_finish_task, update_scan_progress,
 )
 
 
 class ScanStoreM4Tests(unittest.IsolatedAsyncioTestCase):
+    async def test_vector_index_dimension_limit(self) -> None:
+        for size in (1024, 2000, 2001, 3072):
+            connection = AsyncMock()
+            await ensure_knowledge_schema(connection, size)
+            sql = " ".join(call.args[0] for call in connection.execute.await_args_list)
+            self.assertEqual("USING hnsw" in sql, size <= 2000)
+
     async def test_progress_is_owned_by_attempt_and_does_not_decrease(self) -> None:
         connection = AsyncMock()
         connection.execute.return_value = "UPDATE 1"

@@ -1,6 +1,8 @@
 # StellaWiki 项目记忆
 
-更新日期：2026-12-11。本文是公开仓库中的长期索引，帮助新会话恢复项目状态；源码、Git、当版手册与现场记录仍须分别核实。
+更新日期：2026-12-15。本文是公开仓库中的长期索引，帮助新会话恢复项目状态；源码、Git、当版手册与现场记录仍须分别核实。
+
+本地对比采用 Docker Desktop 两个 Compose 项目，见 `deployment/local/README.md`。StellaWiki 与 Kubernetes 共用应用 Dockerfile 和容器路径。可选 compare.yaml 只读加载外部缓存，使用 verify.py 对比正文。此模式仅验证阅读体验，不能据此认定扫描质量或内网部署通过。超过 2000 维时跳过 vector HNSW 索引，边界测试见 `backend/tests/test_scan_store_m4.py`。
 
 ## 项目与事实边界
 

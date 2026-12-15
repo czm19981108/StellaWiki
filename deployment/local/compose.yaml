@@ -1,0 +1,84 @@
+name: stellawiki
+x-app: &app
+  restart: unless-stopped
+  platform: linux/amd64
+  environment:
+    POSTGRES_HOST: postgres
+    POSTGRES_USER: stellawiki
+    POSTGRES_DB: stellawiki
+    POSTGRES_PASSWORD: ${LOCAL_PASSWORD:?}
+    RABBITMQ_HOST: rabbitmq
+    RABBITMQ_USER: stellawiki
+    RABBITMQ_PASSWORD: ${LOCAL_PASSWORD:?}
+    CHAT_BASE_URL: https://generativelanguage.googleapis.com/v1beta/openai
+    EMBEDDING_BASE_URL: https://generativelanguage.googleapis.com/v1beta/openai
+    CHAT_API_KEY: ${GOOGLE_API_KEY:?}
+    EMBEDDING_API_KEY: ${GOOGLE_API_KEY:?}
+    CHAT_MODEL: gemini-3.5-flash-lite
+    EMBEDDING_MODEL: gemini-embedding-001
+    EMBEDDING_DIMENSIONS: "3072"
+    CHAT_STREAM_INCLUDE_USAGE: "true"
+    MODEL_REQUEST_MAX_ATTEMPTS: "1"
+    STELLA_WORKSPACE_ROOT: /workspaces
+  depends_on:
+    postgres: {condition: service_healthy}
+    rabbitmq: {condition: service_healthy}
+services:
+  postgres:
+    image: pgvector/pgvector:pg17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: stellawiki
+      POSTGRES_DB: stellawiki
+      POSTGRES_PASSWORD: ${LOCAL_PASSWORD:?}
+    volumes: ["db:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD","pg_isready","-U","stellawiki"]
+      interval: 5s
+  rabbitmq:
+    image: rabbitmq:4-alpine
+    hostname: ${MQ_HOSTNAME:?}
+    restart: unless-stopped
+    environment:
+      RABBITMQ_DEFAULT_USER: stellawiki
+      RABBITMQ_DEFAULT_PASS: ${LOCAL_PASSWORD:?}
+    volumes: ["mq:/var/lib/rabbitmq"]
+    healthcheck:
+      test: ["CMD","rabbitmq-diagnostics","-q","ping"]
+      interval: 10s
+      start_period: 30s
+  stellawiki-api:
+    <<: *app
+    image: stellawiki/stellawiki-api:${STELLA_TAG:-local-p0}
+    ports: ["127.0.0.1:8320:8000"]
+    mem_limit: 2g
+    cpus: 2
+    healthcheck:
+      test: ["CMD","python","-c","import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/ready')"]
+      interval: 10s
+  stellawiki-worker:
+    <<: *app
+    image: stellawiki/stellawiki-worker:${STELLA_TAG:-local-p0}
+    command: ["python","-m","stellawiki.worker"]
+    deploy: {replicas: 2}
+    mem_limit: 8g
+    cpus: 4
+    volumes:
+      - /workspaces
+      - "${SSH_DIR:?}:/run/secrets/stellawiki-git-ssh:ro"
+    healthcheck:
+      test: ["CMD-SHELL","kill -0 1"]
+      interval: 15s
+  stellawiki-web:
+    image: stellawiki/stellawiki-web:${STELLA_TAG:-local-p0}
+    restart: unless-stopped
+    environment: {HOSTNAME: 0.0.0.0}
+    ports: ["127.0.0.1:3200:3000"]
+    depends_on:
+      stellawiki-api: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD","node","-e","fetch('http://127.0.0.1:3000/').then(r=>process.exit(r.ok?0:1))"]
+      interval: 15s
+volumes:
+  db: {external: true, name: stella-local-db}
+  mq: {external: true, name: stella-local-mq}

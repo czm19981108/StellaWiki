@@ -219,10 +219,12 @@ async def ensure_knowledge_schema(connection, dimensions: int) -> None:
         CREATE INDEX IF NOT EXISTS knowledge_documents_text_idx
         ON knowledge_documents USING gin ((title || ' ' || content) gin_trgm_ops)
     """)
-    await connection.execute("""
-        CREATE INDEX IF NOT EXISTS knowledge_documents_embedding_idx
-        ON knowledge_documents USING hnsw (embedding vector_cosine_ops)
-    """)
+    # pgvector HNSW indexes on vector support at most 2000 dimensions.
+    if dimensions <= 2000:
+        await connection.execute("""
+            CREATE INDEX IF NOT EXISTS knowledge_documents_embedding_idx
+            ON knowledge_documents USING hnsw (embedding vector_cosine_ops)
+        """)
     from stellawiki.cross_repository import ensure_cross_repository_schema
     await ensure_cross_repository_schema(connection)
 
