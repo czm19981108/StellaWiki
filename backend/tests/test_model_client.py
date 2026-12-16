@@ -59,6 +59,40 @@ def chat_stream(content: str, finish_reason: str = "stop",
 
 
 class ModelClientTests(unittest.IsolatedAsyncioTestCase):
+    @patch.dict(os.environ, {"CHAT_PROTOCOL": "responses"}, clear=True)
+    async def test_responses_sse(self):
+        http = AsyncMock()
+        http.__aenter__.return_value = http
+        record = AsyncMock()
+        client = ModelClient("http://chat/v1", "key", "chat", "embed", 2, recorder=record)
+        delta = 'data: {"type":"response.output_text.delta","delta":"正文"}'
+        end = 'data: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":8,"output_tokens":4}}}'
+        http.stream = Mock(return_value=FakeStreamResponse([
+            'event: response.created', 'data: {"type":"response.created"}', delta, end]))
+        with patch("stellawiki.model_client.httpx.AsyncClient", return_value=http):
+            self.assertEqual("正文", await client.summarize("facts", max_tokens=300))
+            self.assertEqual("http://chat/v1/responses", http.stream.call_args.args[1])
+            body = http.stream.call_args.kwargs["json"]
+            self.assertFalse(body["store"])
+            self.assertEqual(300, body["max_output_tokens"])
+            self.assertEqual("facts", body["input"][0]["content"][0]["text"])
+            self.assertNotIn("messages", body)
+            self.assertEqual(8, record.await_args.args[0]["input_tokens"])
+            self.assertEqual(4, record.await_args.args[0]["output_tokens"])
+            http.stream.return_value = FakeStreamResponse([delta,
+                'data: {"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_output_tokens"}}}'])
+            with self.assertRaises(SummaryTruncatedError):
+                await client.summarize("facts")
+            for terminal in ["data: [DONE]", 'data: {"type":"response.failed"}']:
+                http.stream.return_value = FakeStreamResponse([delta, terminal])
+                with self.assertRaises(RuntimeError):
+                    await client.summarize("facts")
+
+    @patch.dict(os.environ, {"CHAT_PROTOCOL": "unknown"})
+    def test_invalid_protocol(self):
+        with self.assertRaises(ValueError):
+            ModelClient("http://chat/v1", "key", "chat", "embed", 2)
+
     async def test_separate_chat_and_embedding_gateways_and_keys(self) -> None:
         http_client = AsyncMock()
         http_client.__aenter__.return_value = http_client

@@ -41,6 +41,9 @@ class ModelClient:
         self.embedding_model = embedding_model
         self.dimensions = dimensions
         self.timeout = timeout
+        self.chat_protocol = os.getenv("CHAT_PROTOCOL", "chat_completions").strip().lower()
+        if self.chat_protocol not in {"chat_completions", "responses"}:
+            raise ValueError("CHAT_PROTOCOL must be chat_completions or responses")
         self.max_attempts = max_attempts
         self.retry_backoff = retry_backoff
         self.recorder = recorder
@@ -150,6 +153,15 @@ class ModelClient:
             payload["thinking"] = {"type": "disabled"}
         if os.getenv("CHAT_STREAM_INCLUDE_USAGE", "false").lower() in {"1", "true", "yes"}:
             payload["stream_options"] = {"include_usage": True}
+        endpoint = "chat/completions"
+        if self.chat_protocol == "responses":
+            endpoint = "responses"
+            payload = {
+                "model": self.chat_model, "store": False, "stream": True,
+                "instructions": payload["messages"][0]["content"],
+                "input": [{"role": "user", "content": [{"type": "input_text", "text": facts}]}],
+                "max_output_tokens": output_limit,
+            }
         for attempt in range(1, self.max_attempts + 1):
             await self._pace("CHAT")
             started = time.perf_counter()
@@ -161,7 +173,7 @@ class ModelClient:
                 done_received = False
                 async with httpx.AsyncClient(timeout=self.timeout) as client:
                     async with client.stream(
-                        "POST", f"{self.chat_base_url}/chat/completions",
+                        "POST", f"{self.chat_base_url}/{endpoint}",
                         headers={**self._headers(self.chat_api_key), "Accept": "text/event-stream"},
                         json=payload,
                     ) as response:
@@ -179,6 +191,29 @@ class ModelClient:
                                 raise IncompleteChatStreamError(
                                     "chat stream returned invalid JSON"
                                 ) from exc
+                            if self.chat_protocol == "responses":
+                                event = data.get("type")
+                                if event == "response.output_text.delta":
+                                    content_parts.append(data["delta"])
+                                elif event in {"response.completed", "response.incomplete",
+                                               "response.failed", "error"}:
+                                    result = data.get("response") or {}
+                                    usage = result.get("usage") or {}
+                                    if usage:
+                                        usage_data = {"usage": {
+                                            "prompt_tokens": usage.get("input_tokens"),
+                                            "completion_tokens": usage.get("output_tokens"),
+                                        }}
+                                    reason = (result.get("incomplete_details") or {}).get("reason")
+                                    if event == "response.completed" and result.get("status") == "completed":
+                                        finish_reason = "stop"
+                                    elif event == "response.incomplete" and reason == "max_output_tokens":
+                                        finish_reason = "length"
+                                    else:
+                                        raise RuntimeError("Responses API did not complete successfully")
+                                    done_received = True
+                                    break
+                                continue
                             if data.get("usage"):
                                 usage_data = data
                             choices = data.get("choices") or []
@@ -194,7 +229,8 @@ class ModelClient:
                                 reasoning_characters += len(reasoning)
                 if not done_received:
                     raise IncompleteChatStreamError(
-                        "chat stream ended before [DONE]"
+                        "chat stream ended before response.completed"
+                        if self.chat_protocol == "responses" else "chat stream ended before [DONE]"
                     )
                 if finish_reason is None:
                     raise IncompleteChatStreamError(

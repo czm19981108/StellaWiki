@@ -42,11 +42,13 @@ if ($Project -ne 'deep') {
     foreach ($line in Get-Content -LiteralPath "$LocalRoot/models.env" -Encoding UTF8) {
         if ($line -match '^\s*(#|$)') { continue }
         $name,$value = $line -split '=',2
-        if ($name -cnotin $required -or $settings.ContainsKey("STELLA_$name") -or [string]::IsNullOrWhiteSpace($value)) {
+        if ($name -cnotin ($required + 'CHAT_PROTOCOL') -or $settings.ContainsKey("STELLA_$name") -or [string]::IsNullOrWhiteSpace($value)) {
             throw 'Invalid, duplicate or empty models.env entry'
         }
         $settings["STELLA_$name"] = $value.Trim()
     }
+    if (!$settings.ContainsKey('STELLA_CHAT_PROTOCOL')) { $settings.STELLA_CHAT_PROTOCOL = 'chat_completions' }
+    if ($settings.STELLA_CHAT_PROTOCOL -notin 'chat_completions','responses') { throw 'Invalid CHAT_PROTOCOL' }
     foreach ($name in $required) {
         if (!$settings.ContainsKey("STELLA_$name")) { throw "Missing models.env field $name" }
     }
