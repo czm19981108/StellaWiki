@@ -388,6 +388,14 @@ async def build_business_wiki(repository: str, facts: list[BusinessFact],
             output.append(previous)
             stats["wiki_page_sources"][stable_key] = "reused"
             continue
+        if previous and previous.source_hash == page_hash + ":fallback":
+            page_prompt += (
+                "\n本页上次回退，本次请用简洁格式。只使用上面列出的栏目，保留必填栏目。"
+                "每个栏目下直接写一到三个短句，每行末尾都要有本页实际提供的 [F编号]。"
+                "不写前言、结语、分隔线、表格、嵌套列表或独立的来源清单。"
+                "如有业务逻辑栏目，每行用 1. 之类的连续数字加英文点和空格开头。"
+                "实现依据栏目只写带编号的依据，不写文件路径。"
+            )
         stats["wiki_page_sources"][stable_key] = "model"
         try:
             if not use_model:

@@ -77,6 +77,7 @@ class BusinessWikiTests(unittest.IsolatedAsyncioTestCase):
             "demo", self.facts, self.sources, retry, stats=stats,
             cache={doc.stable_key: doc for doc in documents})
         retry.summarize.assert_awaited_once()
+        self.assertIn("本页上次回退", retry.summarize.await_args.args[0])
         self.assertEqual("wiki-page", retry.summarize.await_args.kwargs["phase"])
         self.assertTrue(stats["reused_business_plan"])
         self.assertEqual(["model", "reused", "reused"], list(stats["wiki_page_sources"].values()))
